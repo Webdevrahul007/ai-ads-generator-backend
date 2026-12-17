@@ -1,0 +1,6 @@
+{
+  "name": "AdCrex",
+  "description": "AI Ad Creation Studio for high-converting UGC avatar videos, AI image ads, and AI video ads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
