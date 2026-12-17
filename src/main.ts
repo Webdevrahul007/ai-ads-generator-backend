@@ -20,6 +20,11 @@ async function bootstrap(): Promise<void> {
   const configService = app.get(ConfigService);
   const appConfig = configService.getOrThrow<AppConfig>('app');
 
+  const httpInstance = app.getHttpAdapter().getInstance();
+  if (typeof httpInstance?.set === 'function') {
+    httpInstance.set('trust proxy', 1);
+  }
+
   app.use(helmet());
   app.enableCors({
     origin: appConfig.frontendUrl,
@@ -43,8 +48,8 @@ async function bootstrap(): Promise<void> {
 
   app.enableShutdownHooks();
 
-  await app.listen(appConfig.port);
-  logger.log(`AdCrex API listening on ${appConfig.appUrl} (port ${appConfig.port})`);
+  await app.listen(appConfig.port, '0.0.0.0');
+  logger.log(`AdCrex API listening on ${appConfig.appUrl} (0.0.0.0:${appConfig.port})`);
 }
 
 bootstrap().catch((err: unknown) => {

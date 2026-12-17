@@ -44,6 +44,31 @@ const MIME_TO_EXT: Record<string, string> = {
   'application/json': '.json',
 };
 
+const ALLOWED_EXTS_FOR_MIME: Record<string, readonly string[]> = {
+  'image/png': ['.png'],
+  'image/jpeg': ['.jpg', '.jpeg'],
+  'image/webp': ['.webp'],
+  'image/svg+xml': ['.svg'],
+  'image/gif': ['.gif'],
+  'video/mp4': ['.mp4'],
+  'video/webm': ['.webm'],
+  'video/quicktime': ['.mov'],
+  'audio/mpeg': ['.mp3'],
+  'audio/mp3': ['.mp3'],
+  'audio/wav': ['.wav'],
+  'audio/x-wav': ['.wav'],
+  'audio/mp4': ['.m4a', '.mp4'],
+  'audio/aac': ['.aac'],
+  'audio/ogg': ['.ogg'],
+  'font/woff2': ['.woff2'],
+  'font/woff': ['.woff'],
+  'font/ttf': ['.ttf'],
+  'application/font-woff2': ['.woff2'],
+  'application/pdf': ['.pdf'],
+  'text/plain': ['.txt'],
+  'application/json': ['.json'],
+};
+
 export function sanitizeFilename(rawName: string): string {
   const base = rawName
     .split(/[\\/]/)
@@ -54,6 +79,151 @@ export function sanitizeFilename(rawName: string): string {
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
   return base && base.length > 0 ? base.slice(0, 120) : 'asset';
+}
+
+export function validateExtensionMatchesMime(filename: string, mimeType: string): void {
+  const cleanName = sanitizeFilename(filename);
+  const ext = extname(cleanName).toLowerCase();
+  if (!ext) {
+    return;
+  }
+  const normalizedMime = mimeType.trim().toLowerCase();
+  const allowedExts = ALLOWED_EXTS_FOR_MIME[normalizedMime];
+  if (!allowedExts || !allowedExts.includes(ext)) {
+    throw new BadRequestException(
+      `File extension "${ext}" does not match declared MIME type "${mimeType}".`,
+    );
+  }
+}
+
+export function assertSafeSvgBuffer(buffer: Buffer): void {
+  const text = buffer.toString('utf8');
+  if (!/<svg\b/i.test(text)) {
+    throw new BadRequestException('Invalid SVG document: missing <svg> root element.');
+  }
+  const unsafePatterns: RegExp[] = [
+    /<script\b/i,
+    /<\/script/i,
+    /<foreignobject\b/i,
+    /\bon[a-z]+\s*=/i,
+    /javascript\s*:/i,
+    /data\s*:\s*text\/html/i,
+    /<iframe\b/i,
+    /<object\b/i,
+    /<embed\b/i,
+  ];
+  for (const pattern of unsafePatterns) {
+    if (pattern.test(text)) {
+      throw new BadRequestException('Uploaded SVG contains unsafe active or scripted content.');
+    }
+  }
+}
+
+export function verifyFileMagicBytes(buffer: Buffer, mimeType: string): void {
+  const mime = mimeType.trim().toLowerCase();
+  if (buffer.byteLength === 0) {
+    throw new BadRequestException('Uploaded file cannot be empty.');
+  }
+
+  const startsWithAscii = (offset: number, expected: string): boolean =>
+    buffer.byteLength >= offset + expected.length &&
+    buffer.subarray(offset, offset + expected.length).toString('ascii') === expected;
+
+  const startsWithHex = (bytes: number[]): boolean =>
+    buffer.byteLength >= bytes.length && bytes.every((val, idx) => buffer[idx] === val);
+
+  switch (mime) {
+    case 'image/png':
+      if (!startsWithHex([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+        throw new BadRequestException('Binary signature does not match image/png.');
+      }
+      return;
+    case 'image/jpeg':
+      if (!startsWithHex([0xff, 0xd8, 0xff])) {
+        throw new BadRequestException('Binary signature does not match image/jpeg.');
+      }
+      return;
+    case 'image/gif':
+      if (!startsWithAscii(0, 'GIF87a') && !startsWithAscii(0, 'GIF89a')) {
+        throw new BadRequestException('Binary signature does not match image/gif.');
+      }
+      return;
+    case 'image/webp':
+      if (!startsWithAscii(0, 'RIFF') || !startsWithAscii(8, 'WEBP')) {
+        throw new BadRequestException('Binary signature does not match image/webp.');
+      }
+      return;
+    case 'image/svg+xml':
+      assertSafeSvgBuffer(buffer);
+      return;
+    case 'video/mp4':
+    case 'audio/mp4':
+      if (!startsWithAscii(4, 'ftyp')) {
+        throw new BadRequestException(`Binary signature does not match ${mime}.`);
+      }
+      return;
+    case 'video/quicktime':
+      if (
+        !startsWithAscii(4, 'ftyp') &&
+        !startsWithAscii(4, 'moov') &&
+        !startsWithAscii(4, 'wide') &&
+        !startsWithAscii(4, 'mdat')
+      ) {
+        throw new BadRequestException('Binary signature does not match video/quicktime.');
+      }
+      return;
+    case 'video/webm':
+      if (!startsWithHex([0x1a, 0x45, 0xdf, 0xa3])) {
+        throw new BadRequestException('Binary signature does not match video/webm.');
+      }
+      return;
+    case 'audio/wav':
+    case 'audio/x-wav':
+      if (!startsWithAscii(0, 'RIFF') || !startsWithAscii(8, 'WAVE')) {
+        throw new BadRequestException(`Binary signature does not match ${mime}.`);
+      }
+      return;
+    case 'audio/mpeg':
+    case 'audio/mp3': {
+      const hasId3 = startsWithAscii(0, 'ID3');
+      const hasMpegSync =
+        buffer.byteLength >= 2 && buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0;
+      if (!hasId3 && !hasMpegSync) {
+        throw new BadRequestException(`Binary signature does not match ${mime}.`);
+      }
+      return;
+    }
+    case 'audio/ogg':
+      if (!startsWithAscii(0, 'OggS')) {
+        throw new BadRequestException('Binary signature does not match audio/ogg.');
+      }
+      return;
+    case 'application/pdf':
+      if (!startsWithAscii(0, '%PDF-')) {
+        throw new BadRequestException('Binary signature does not match application/pdf.');
+      }
+      return;
+    case 'font/woff2':
+    case 'application/font-woff2':
+      if (!startsWithAscii(0, 'wOF2')) {
+        throw new BadRequestException(`Binary signature does not match ${mime}.`);
+      }
+      return;
+    case 'font/woff':
+      if (!startsWithAscii(0, 'wOFF')) {
+        throw new BadRequestException('Binary signature does not match font/woff.');
+      }
+      return;
+    case 'application/json':
+      try {
+        JSON.parse(buffer.toString('utf8'));
+      } catch {
+        throw new BadRequestException('Invalid JSON payload.');
+      }
+      return;
+    default:
+      return;
+  }
 }
 
 export function validateMimeAndSize(
@@ -172,6 +342,8 @@ export class StorageService {
       params.buffer.byteLength,
       this.config.maxUploadBytes,
     );
+    validateExtensionMatchesMime(params.filename, params.mimeType);
+    verifyFileMagicBytes(params.buffer, params.mimeType);
 
     const objectKey = buildObjectKey({
       organizationId: params.organizationId,
@@ -220,6 +392,7 @@ export class StorageService {
       params.byteSize,
       this.config.maxUploadBytes,
     );
+    validateExtensionMatchesMime(params.filename, params.mimeType);
 
     const objectKey = buildObjectKey({
       organizationId: params.organizationId,

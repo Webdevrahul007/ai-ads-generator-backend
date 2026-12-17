@@ -84,13 +84,21 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     ]);
   }
 
-  async ping(): Promise<{ ok: boolean; latencyMs?: number; error?: string }> {
+  async ping(timeoutMs = 1000): Promise<{ ok: boolean; latencyMs?: number; error?: string }> {
     const start = Date.now();
     try {
-      if (this.client.status === 'wait') {
-        await this.client.connect();
+      if (this.client.status !== 'ready') {
+        return {
+          ok: false,
+          error: `Redis unavailable (status: ${this.client.status})`,
+        };
       }
-      const res = await this.client.ping();
+      const res = await Promise.race([
+        this.client.ping(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Redis ping timeout')), timeoutMs),
+        ),
+      ]);
       return { ok: res === 'PONG', latencyMs: Date.now() - start };
     } catch (err) {
       return {

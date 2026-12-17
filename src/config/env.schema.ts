@@ -12,8 +12,8 @@ export const envSchema = z
   .object({
     // App
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-    PORT: z.coerce.number().int().min(1).max(65535).default(4000),
-    APP_URL: z.string().url().default('http://localhost:4000'),
+    PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+    APP_URL: z.string().url().default('http://localhost:3000'),
     FRONTEND_URL: z.string().url().default('http://localhost:3000'),
     API_PREFIX: z.string().min(1).default('v1'),
     LOG_LEVEL: z
@@ -65,6 +65,55 @@ export const envSchema = z
     CDN_BASE_URL: z.string().optional().default(''),
     STORAGE_PRESIGN_EXPIRES_SEC: z.coerce.number().int().min(60).max(86400).default(900),
     STORAGE_MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(500).default(100),
+
+    // SSO & Admin Bootstrap
+    GOOGLE_CLIENT_ID: z.string().optional().default(''),
+    GOOGLE_CLIENT_SECRET: z.string().optional().default(''),
+    GITHUB_CLIENT_ID: z.string().optional().default(''),
+    GITHUB_CLIENT_SECRET: z.string().optional().default(''),
+    APPLE_CLIENT_ID: z.string().optional().default(''),
+    ADMIN_BOOTSTRAP_SECRET: z.string().optional().default(''),
+
+    // AI & Render Providers
+    NANO_BANANA_API_KEY: z.string().optional().default(''),
+    FLUX_API_KEY: z.string().optional().default(''),
+    FAL_AI_API_KEY: z.string().optional().default(''),
+    SHOTSTACK_API_KEY: z.string().optional().default(''),
+    SHOTSTACK_ENV: z.enum(['stage', 'v1']).default('stage'),
+    HEYGEN_API_KEY: z.string().optional().default(''),
+    CREATIFY_API_ID: z.string().optional().default(''),
+    CREATIFY_API_KEY: z.string().optional().default(''),
+    GEMINI_API_KEY: z.string().optional().default(''),
+
+    // Workers & Circuit Breakers
+    WORKER_ENABLED: booleanFromEnv.default(true),
+    WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(5),
+    PROVIDER_CIRCUIT_FAILURE_THRESHOLD: z.coerce.number().int().min(1).max(50).default(5),
+    PROVIDER_CIRCUIT_OPEN_MS: z.coerce.number().int().min(5000).max(600000).default(60000),
+
+    // Stripe & Webhooks
+    STRIPE_SECRET_KEY: z.string().optional().default(''),
+    STRIPE_WEBHOOK_SECRET: z.string().optional().default(''),
+    STRIPE_PRICE_STARTER_MONTHLY: z.string().optional().default(''),
+    STRIPE_PRICE_STARTER_ANNUAL: z.string().optional().default(''),
+    STRIPE_PRICE_GROWTH_MONTHLY: z.string().optional().default(''),
+    STRIPE_PRICE_GROWTH_ANNUAL: z.string().optional().default(''),
+    STRIPE_PRICE_AGENCY_MONTHLY: z.string().optional().default(''),
+    STRIPE_PRICE_AGENCY_ANNUAL: z.string().optional().default(''),
+    STRIPE_PAYG_METER_EVENT_NAME: z.string().min(1).default('adcrex_ai_credits'),
+    SHOPIFY_WEBHOOK_SECRET: z.string().optional().default(''),
+
+    // Social & Ad Account OAuth
+    META_APP_ID: z.string().optional().default(''),
+    META_APP_SECRET: z.string().optional().default(''),
+    TIKTOK_CLIENT_KEY: z.string().optional().default(''),
+    TIKTOK_CLIENT_SECRET: z.string().optional().default(''),
+    YOUTUBE_CLIENT_ID: z.string().optional().default(''),
+    YOUTUBE_CLIENT_SECRET: z.string().optional().default(''),
+    LINKEDIN_CLIENT_ID: z.string().optional().default(''),
+    LINKEDIN_CLIENT_SECRET: z.string().optional().default(''),
+    PINTEREST_APP_ID: z.string().optional().default(''),
+    PINTEREST_APP_SECRET: z.string().optional().default(''),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production') {

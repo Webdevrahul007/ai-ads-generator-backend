@@ -1,0 +1,225 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Headers,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import type { Request } from 'express';
+import { CurrentUser, OrgRoles, Public } from '../../common/auth/auth.decorators';
+import type { AuthenticatedUser } from '../../common/auth/auth.types';
+import { RateLimit, RateLimitGuard } from '../../common/guards/rate-limit.guard';
+import { OrgAccessGuard } from '../auth/guards/org-access.guard';
+import {
+  CreateLibraryItemDto,
+  CreatePublicShareDto,
+  OrchestrateFourVariantsDto,
+  PresignAssetUploadDto,
+  SubmitShotstackRenderDto,
+  UpdateLibraryItemDto,
+  VerifyPublicShareDto,
+} from './dto/media-generation.dto';
+import { LibrarySharesService } from './library-shares.service';
+import { MediaGenerationService } from './media-generation.service';
+
+@Controller({ path: 'workspaces/:orgId', version: '1' })
+@UseGuards(OrgAccessGuard)
+export class MediaGenerationController {
+  constructor(
+    private readonly mediaService: MediaGenerationService,
+    private readonly libraryShares: LibrarySharesService,
+  ) {}
+
+  // --- 4-Variant Agent Orchestration & Unified Jobs ---
+
+  @OrgRoles('editor')
+  @RateLimit({ limit: 20, windowSec: 60, keyPrefix: 'studio:orchestrate' })
+  @Post('generation-jobs/orchestrate-4-variants')
+  orchestrateFourVariants(
+    @Param('orgId') orgId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: OrchestrateFourVariantsDto,
+    @Req() req: Request,
+  ) {
+    const reqId = typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'] : undefined;
+    return this.mediaService.orchestrateFourVariants(orgId, user.id, dto, reqId);
+  }
+
+  @OrgRoles('editor')
+  @RateLimit({ limit: 20, windowSec: 60, keyPrefix: 'studio:shotstack:render' })
+  @Post('studios/shotstack/render')
+  submitShotstackRender(
+    @Param('orgId') orgId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: SubmitShotstackRenderDto,
+    @Req() req: Request,
+  ) {
+    const reqId = typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'] : undefined;
+    return this.mediaService.submitShotstackRender(orgId, user.id, dto, reqId);
+  }
+
+  @OrgRoles('viewer')
+  @Get('generation-jobs')
+  listGenerationJobs(@Param('orgId') orgId: string, @Query('jobType') jobType?: string) {
+    return this.mediaService.listGenerationJobs(orgId, jobType);
+  }
+
+  @OrgRoles('viewer')
+  @Get('generation-jobs/:jobId')
+  getGenerationJobDetail(@Param('orgId') orgId: string, @Param('jobId') jobId: string) {
+    return this.mediaService.getGenerationJobDetail(orgId, jobId);
+  }
+
+  @OrgRoles('editor')
+  @Post('generation-jobs/:jobId/cancel')
+  cancelGenerationJob(
+    @Param('orgId') orgId: string,
+    @Param('jobId') jobId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.mediaService.cancelGenerationJob(orgId, jobId, user.id);
+  }
+
+  // --- Assets ---
+
+  @OrgRoles('editor')
+  @RateLimit({ limit: 40, windowSec: 60, keyPrefix: 'assets:presign' })
+  @Post('assets/presign')
+  presignAssetUpload(
+    @Param('orgId') orgId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: PresignAssetUploadDto,
+  ) {
+    return this.mediaService.presignAndRegisterAsset(orgId, user.id, dto);
+  }
+
+  @OrgRoles('viewer')
+  @Get('assets')
+  listAssets(@Param('orgId') orgId: string, @Query('assetType') assetType?: string) {
+    return this.mediaService.listAssets(orgId, assetType);
+  }
+
+  @OrgRoles('admin')
+  @Delete('assets/:assetId')
+  deleteAsset(@Param('orgId') orgId: string, @Param('assetId') assetId: string) {
+    return this.mediaService.deleteAsset(orgId, assetId);
+  }
+
+  // --- Creative Library ---
+
+  @OrgRoles('viewer')
+  @Get('library')
+  listLibraryItems(
+    @Param('orgId') orgId: string,
+    @Query('itemType') itemType?: string,
+    @Query('status') status?: string,
+    @Query('favoritesOnly') favoritesOnly?: string,
+    @Query('projectId') projectId?: string,
+  ) {
+    return this.libraryShares.listLibraryItems(orgId, {
+      itemType,
+      status,
+      favoritesOnly: favoritesOnly === 'true',
+      projectId,
+    });
+  }
+
+  @OrgRoles('editor')
+  @Post('library')
+  createLibraryItem(
+    @Param('orgId') orgId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreateLibraryItemDto,
+  ) {
+    return this.libraryShares.createLibraryItem(orgId, user.id, dto);
+  }
+
+  @OrgRoles('viewer')
+  @Get('library/:itemId')
+  getLibraryItem(@Param('orgId') orgId: string, @Param('itemId') itemId: string) {
+    return this.libraryShares.getLibraryItem(orgId, itemId);
+  }
+
+  @OrgRoles('editor')
+  @Patch('library/:itemId')
+  updateLibraryItem(
+    @Param('orgId') orgId: string,
+    @Param('itemId') itemId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdateLibraryItemDto,
+  ) {
+    return this.libraryShares.updateLibraryItem(orgId, itemId, user.id, dto);
+  }
+
+  @OrgRoles('editor')
+  @Post('library/:itemId/duplicate')
+  duplicateLibraryItem(
+    @Param('orgId') orgId: string,
+    @Param('itemId') itemId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.libraryShares.duplicateLibraryItem(orgId, itemId, user.id);
+  }
+
+  @OrgRoles('admin')
+  @Delete('library/:itemId')
+  deleteLibraryItem(@Param('orgId') orgId: string, @Param('itemId') itemId: string) {
+    return this.libraryShares.deleteLibraryItem(orgId, itemId);
+  }
+
+  // --- Workspace Share Management ---
+
+  @OrgRoles('viewer')
+  @Get('shares')
+  listShares(@Param('orgId') orgId: string) {
+    return this.libraryShares.listShares(orgId);
+  }
+
+  @OrgRoles('editor')
+  @Post('shares')
+  createShare(
+    @Param('orgId') orgId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreatePublicShareDto,
+  ) {
+    return this.libraryShares.createShare(orgId, user.id, dto);
+  }
+
+  @OrgRoles('admin')
+  @Delete('shares/:shareId')
+  revokeShare(@Param('orgId') orgId: string, @Param('shareId') shareId: string) {
+    return this.libraryShares.revokeShare(orgId, shareId);
+  }
+}
+
+@Controller({ path: 'shares', version: '1' })
+@UseGuards(RateLimitGuard)
+export class PublicSharesViewerController {
+  constructor(private readonly libraryShares: LibrarySharesService) {}
+
+  @Public()
+  @RateLimit({ limit: 60, windowSec: 60, keyPrefix: 'shares:view' })
+  @Get(':shareSlug')
+  viewShare(
+    @Param('shareSlug') shareSlug: string,
+    @Headers('x-share-password') sharePassword?: string,
+  ) {
+    return this.libraryShares.viewPublicShare(shareSlug, sharePassword);
+  }
+
+  @Public()
+  @RateLimit({ limit: 20, windowSec: 60, keyPrefix: 'shares:verify' })
+  @Post(':shareSlug/verify')
+  verifyProtectedShare(
+    @Param('shareSlug') shareSlug: string,
+    @Body() dto: VerifyPublicShareDto,
+  ) {
+    return this.libraryShares.viewPublicShare(shareSlug, dto.password);
+  }
+}

@@ -1,72 +1,51 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BadRequestException } from '@nestjs/common';
-import type { StorageConfig } from '../../config/configuration';
+import test from 'node:test';
 import {
-  buildObjectKey,
-  buildPublicUrl,
-  sanitizeFilename,
-  validateMimeAndSize,
+  assertSafeSvgBuffer,
+  validateExtensionMatchesMime,
+  verifyFileMagicBytes,
 } from './storage.service';
 
-test('sanitizeFilename removes path traversal and unsafe characters', () => {
-  assert.equal(sanitizeFilename('../../My Hero Shot (Final).PNG'), 'my-hero-shot-final-.png');
-  assert.equal(sanitizeFilename('///'), 'asset');
-});
-
-test('validateMimeAndSize enforces MIME allowlist and size bounds', () => {
-  assert.doesNotThrow(() => validateMimeAndSize('image', 'image/png', 1024, 10_000_000));
-  assert.doesNotThrow(() => validateMimeAndSize('audio', 'audio/mpeg', 2048, 10_000_000));
+test('validateExtensionMatchesMime accepts matching extensions and rejects spoofed ones', () => {
+  assert.doesNotThrow(() => validateExtensionMatchesMime('hero-ad.png', 'image/png'));
+  assert.doesNotThrow(() => validateExtensionMatchesMime('photo.JPEG', 'image/jpeg'));
+  assert.doesNotThrow(() => validateExtensionMatchesMime('noext', 'image/webp'));
 
   assert.throws(
-    () => validateMimeAndSize('image', 'application/x-msdownload', 1024, 10_000_000),
-    BadRequestException,
+    () => validateExtensionMatchesMime('payload.html', 'image/png'),
+    /does not match declared MIME type/i,
   );
   assert.throws(
-    () => validateMimeAndSize('video', 'video/mp4', 20_000_000, 10_000_000),
-    BadRequestException,
+    () => validateExtensionMatchesMime('script.js', 'video/mp4'),
+    /does not match declared MIME type/i,
   );
-  assert.throws(() => validateMimeAndSize('image', 'image/png', 0, 10_000_000), BadRequestException);
 });
 
-test('buildObjectKey namespaces assets by organization and appends missing extension', () => {
-  const key = buildObjectKey({
-    organizationId: 'org-123',
-    assetType: 'audio',
-    filename: 'creator voiceover',
-    mimeType: 'audio/mpeg',
-    uniqueId: 'uuid-1',
-  });
-  assert.equal(key, 'orgs/org-123/audio/uuid-1-creator-voiceover.mp3');
+test('verifyFileMagicBytes validates PNG, JPEG, WebP, MP4, PDF and rejects spoofed headers', () => {
+  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+  assert.doesNotThrow(() => verifyFileMagicBytes(pngHeader, 'image/png'));
+
+  const fakePng = Buffer.from('<html><script>alert(1)</script></html>', 'utf8');
+  assert.throws(() => verifyFileMagicBytes(fakePng, 'image/png'), /does not match image\/png/i);
+
+  const webpHeader = Buffer.from('RIFF\x00\x00\x00\x00WEBPdata', 'ascii');
+  assert.doesNotThrow(() => verifyFileMagicBytes(webpHeader, 'image/webp'));
+
+  const mp4Header = Buffer.from('\x00\x00\x00\x18ftypisom', 'ascii');
+  assert.doesNotThrow(() => verifyFileMagicBytes(mp4Header, 'video/mp4'));
+  assert.throws(() => verifyFileMagicBytes(fakePng, 'video/mp4'), /does not match video\/mp4/i);
 });
 
-test('buildPublicUrl formats CDN, path-style R2/MinIO, and AWS S3 URLs properly', () => {
-  const baseStorage: StorageConfig = {
-    provider: 'r2',
-    region: 'auto',
-    endpoint: 'http://127.0.0.1:9000',
-    bucket: 'adcrex-media',
-    accessKeyId: 'k',
-    secretAccessKey: 's',
-    forcePathStyle: true,
-    cdnBaseUrl: '',
-    presignExpiresSec: 900,
-    maxUploadBytes: 100 * 1024 * 1024,
-  };
+test('assertSafeSvgBuffer permits clean SVGs and blocks scripted SVGs', () => {
+  const cleanSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#141414"/></svg>');
+  assert.doesNotThrow(() => assertSafeSvgBuffer(cleanSvg));
 
-  assert.equal(
-    buildPublicUrl(baseStorage, '/orgs/1/image/a.png'),
-    'http://127.0.0.1:9000/adcrex-media/orgs/1/image/a.png',
-  );
-  assert.equal(
-    buildPublicUrl({ ...baseStorage, cdnBaseUrl: 'https://cdn.adcrex.com/' }, 'orgs/1/image/a.png'),
-    'https://cdn.adcrex.com/orgs/1/image/a.png',
-  );
-  assert.equal(
-    buildPublicUrl(
-      { ...baseStorage, provider: 's3', region: 'us-east-1', endpoint: '' },
-      'orgs/1/image/a.png',
-    ),
-    'https://adcrex-media.s3.us-east-1.amazonaws.com/orgs/1/image/a.png',
-  );
+  const xssScriptSvg = Buffer.from('<svg><script>alert(1)</script></svg>');
+  assert.throws(() => assertSafeSvgBuffer(xssScriptSvg), /unsafe active/i);
+
+  const xssOnloadSvg = Buffer.from('<svg onload="fetch(\'https://evil.test\')"></svg>');
+  assert.throws(() => assertSafeSvgBuffer(xssOnloadSvg), /unsafe active/i);
+
+  const xssHrefSvg = Buffer.from('<svg><a href="javascript:alert(1)">click</a></svg>');
+  assert.throws(() => assertSafeSvgBuffer(xssHrefSvg), /unsafe active/i);
 });

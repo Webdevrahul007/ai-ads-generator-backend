@@ -1,0 +1,124 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import type { Request } from 'express';
+import { CurrentUser, OrgRoles } from '../../common/auth/auth.decorators';
+import type { AuthenticatedUser } from '../../common/auth/auth.types';
+import { RateLimit } from '../../common/guards/rate-limit.guard';
+import type { CompetitorPlatform } from '../../database/entities/brand-commerce.entities';
+import { OrgAccessGuard } from '../auth/guards/org-access.guard';
+import {
+  CreateCompetitorAdDto,
+  CreateCompetitorDto,
+  RemixCompetitorAdDto,
+  ToggleSavedAdDto,
+} from './dto/competitor.dto';
+import { CompetitorService } from './competitor.service';
+
+@Controller({ path: 'workspaces/:orgId/competitors', version: '1' })
+@UseGuards(OrgAccessGuard)
+export class CompetitorController {
+  constructor(private readonly competitorService: CompetitorService) {}
+
+  @OrgRoles('viewer')
+  @Get()
+  listCompetitors(@Param('orgId') orgId: string) {
+    return this.competitorService.listCompetitors(orgId);
+  }
+
+  @OrgRoles('editor')
+  @RateLimit({ limit: 30, windowSec: 60, keyPrefix: 'competitors:create' })
+  @Post()
+  addCompetitor(
+    @Param('orgId') orgId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreateCompetitorDto,
+  ) {
+    return this.competitorService.addCompetitor(orgId, user.id, dto);
+  }
+
+  // Static /ads routes MUST precede /:competitorId routes
+  @OrgRoles('viewer')
+  @Get('ads')
+  listAds(
+    @Param('orgId') orgId: string,
+    @Query('competitorId') competitorId?: string,
+    @Query('platform') platform?: CompetitorPlatform,
+    @Query('savedOnly') savedOnly?: string,
+  ) {
+    return this.competitorService.listCompetitorAds(orgId, {
+      competitorId,
+      platform,
+      savedOnly: savedOnly === 'true',
+    });
+  }
+
+  @OrgRoles('editor')
+  @Post('ads')
+  createAd(
+    @Param('orgId') orgId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreateCompetitorAdDto,
+  ) {
+    return this.competitorService.createCompetitorAd(orgId, user.id, dto);
+  }
+
+  @OrgRoles('editor')
+  @Patch('ads/:adId/save')
+  toggleSavedAd(
+    @Param('orgId') orgId: string,
+    @Param('adId') adId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ToggleSavedAdDto,
+  ) {
+    return this.competitorService.toggleSavedAd(orgId, adId, user.id, dto.isSaved);
+  }
+
+  @OrgRoles('editor')
+  @RateLimit({ limit: 20, windowSec: 60, keyPrefix: 'competitors:remix' })
+  @Post('ads/:adId/remix')
+  remixAd(
+    @Param('orgId') orgId: string,
+    @Param('adId') adId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: RemixCompetitorAdDto,
+    @Req() req: Request,
+  ) {
+    const reqId = typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'] : undefined;
+    return this.competitorService.remixCompetitorAd(orgId, adId, user.id, dto, reqId);
+  }
+
+  @OrgRoles('admin')
+  @Delete('ads/:adId')
+  deleteAd(@Param('orgId') orgId: string, @Param('adId') adId: string) {
+    return this.competitorService.deleteCompetitorAd(orgId, adId);
+  }
+
+  @OrgRoles('editor')
+  @Post(':competitorId/sync')
+  syncCompetitor(
+    @Param('orgId') orgId: string,
+    @Param('competitorId') competitorId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.competitorService.syncCompetitor(orgId, competitorId, user.id);
+  }
+
+  @OrgRoles('admin')
+  @Delete(':competitorId')
+  deleteCompetitor(
+    @Param('orgId') orgId: string,
+    @Param('competitorId') competitorId: string,
+  ) {
+    return this.competitorService.deleteCompetitor(orgId, competitorId);
+  }
+}
