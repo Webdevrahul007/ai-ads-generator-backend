@@ -86,7 +86,7 @@ export class SocialOAuthCallbackController {
   constructor(private readonly socialService: SocialPublishingService) {}
 
   @Public()
-  @RateLimit({ limit: 40, windowSec: 60, keyPrefix: 'social:oauth:callback' })
+  @RateLimit({ limit: 40, windowSec: 60, keyPrefix: 'social:oauth:callback', scope: 'ip' })
   @Get('oauth/callback')
   @HttpCode(200)
   handleCallback(
@@ -100,7 +100,7 @@ export class SocialOAuthCallbackController {
   }
 
   @Public()
-  @RateLimit({ limit: 40, windowSec: 60, keyPrefix: 'social:oauth:callback' })
+  @RateLimit({ limit: 40, windowSec: 60, keyPrefix: 'social:oauth:callback', scope: 'ip' })
   @Get('oauth/callback/')
   @HttpCode(200)
   handleCallbackTrailingSlash(

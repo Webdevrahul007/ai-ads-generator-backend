@@ -30,7 +30,7 @@ export class GenerateVideoDto {
   aspectRatio?: string;
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   imageUrl?: string;
 

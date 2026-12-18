@@ -80,6 +80,24 @@ test('sanitizeSvgCanvasLayers validates geometry, colors, and strips unsafe imag
       fill: 'url(evil)',
     },
     {
+      id: 'ipv6-ssrf-img',
+      type: 'image',
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 100,
+      imageUrl: 'https://[::ffff:127.0.0.1]/admin.png',
+    },
+    {
+      id: 'single-label-img',
+      type: 'image',
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 100,
+      imageUrl: 'https://redis/internal.png',
+    },
+    {
       id: 'valid-img',
       type: 'image',
       x: 10,
@@ -90,7 +108,7 @@ test('sanitizeSvgCanvasLayers validates geometry, colors, and strips unsafe imag
     },
   ]);
 
-  assert.equal(cleaned.length, 3);
+  assert.equal(cleaned.length, 5);
   assert.equal(cleaned[0].fill, '#FFFFFF');
   assert.equal(cleaned[0].fontFamily, 'Inter alert1');
   assert.equal(cleaned[1].imageUrl, undefined);
@@ -98,7 +116,9 @@ test('sanitizeSvgCanvasLayers validates geometry, colors, and strips unsafe imag
   assert.equal(cleaned[1].y, -5000);
   assert.equal(cleaned[1].width, 1);
   assert.equal(cleaned[1].fill, '#141414');
-  assert.equal(cleaned[2].imageUrl, 'https://cdn.adcrex.io/img.png');
+  assert.equal(cleaned[2].imageUrl, undefined);
+  assert.equal(cleaned[3].imageUrl, undefined);
+  assert.equal(cleaned[4].imageUrl, 'https://cdn.adcrex.io/img.png');
 });
 
 test('buildDefaultShotstackTimeline escapes HTML and detects image vs video asset', () => {

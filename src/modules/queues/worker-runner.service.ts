@@ -3,7 +3,10 @@ import { ConfigService } from '@nestjs/config';
 import { Job, UnrecoverableError, Worker } from 'bullmq';
 import { PinoLogger } from 'nestjs-pino';
 import type { WorkerConfig } from '../../config/configuration';
-import { GenerationWorkersProcessor } from './processors/generation-workers.processor';
+import {
+  GenerationWorkersProcessor,
+  JOB_CANCELLED_ERROR_MESSAGE,
+} from './processors/generation-workers.processor';
 import { SystemWorkersProcessor } from './processors/system-workers.processor';
 import { QueueManagerService } from './queue-manager.service';
 import {
@@ -142,6 +145,19 @@ export class WorkerRunnerService implements OnModuleInit, OnModuleDestroy {
       const bullJobId = String(job.id ?? '');
       const maxAttempts = job.opts.attempts ?? 3;
       const isUnrecoverable = err instanceof UnrecoverableError;
+      const isCancelledAbort =
+        isUnrecoverable && err.message === JOB_CANCELLED_ERROR_MESSAGE;
+
+      if (isCancelledAbort) {
+        void this.queueManager.markQueueRecordStatus(queueName, bullJobId, {
+          status: 'failed',
+          attemptsMade: job.attemptsMade,
+          failedReason: 'Cancelled by user',
+          finishedAt: new Date(),
+        });
+        return;
+      }
+
       const moveToDlq =
         queueName !== QUEUE_NAMES.DLQ &&
         shouldRouteToDeadLetter(job.attemptsMade, maxAttempts, isUnrecoverable);

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -10,9 +11,16 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { UsageLogEntity } from '../../database/entities/billing.entities';
-import { OrganizationEntity } from '../../database/entities/identity.entities';
+import { BrandKitEntity, ProductEntity } from '../../database/entities/brand-commerce.entities';
+import { OrganizationEntity, ProjectEntity } from '../../database/entities/identity.entities';
 import {
+  AssetEntity,
+  GeneratedImageEntity,
+  GeneratedVideoEntity,
   GenerationJobEntity,
+  GenerationVariantEntity,
+  RenderEntity,
+  UgcJobEntity,
   type JobType,
 } from '../../database/entities/media-generation.entities';
 import {
@@ -56,6 +64,66 @@ export class GenerationQuotaService {
     private readonly providerRegistry: ProviderRegistryService,
     private readonly queueManager: QueueManagerService,
   ) {}
+
+  async assertWorkspaceForeignKeys(
+    organizationId: string,
+    refs: {
+      projectId?: string | null;
+      brandKitId?: string | null;
+      productId?: string | null;
+      assetId?: string | null;
+      generationJobId?: string | null;
+    },
+    manager?: { getRepository: DataSource['getRepository'] },
+  ): Promise<void> {
+    const getRepo = <T extends object>(entity: new () => T): Repository<T> =>
+      manager ? manager.getRepository(entity) : this.dataSource.getRepository(entity);
+
+    if (refs.projectId) {
+      const project = await getRepo(ProjectEntity).findOne({
+        where: { id: refs.projectId, organizationId },
+      });
+      if (!project) {
+        throw new NotFoundException('Project not found in this workspace.');
+      }
+    }
+
+    if (refs.brandKitId) {
+      const brandKit = await getRepo(BrandKitEntity).findOne({
+        where: { id: refs.brandKitId, organizationId },
+      });
+      if (!brandKit) {
+        throw new NotFoundException('Brand kit not found in this workspace.');
+      }
+    }
+
+    if (refs.productId) {
+      const product = await getRepo(ProductEntity).findOne({
+        where: { id: refs.productId, organizationId },
+      });
+      if (!product) {
+        throw new NotFoundException('Product not found in this workspace.');
+      }
+    }
+
+    if (refs.assetId) {
+      const asset = await getRepo(AssetEntity).findOne({
+        where: { id: refs.assetId, organizationId },
+      });
+      if (!asset) {
+        throw new NotFoundException('Asset not found in this workspace.');
+      }
+    }
+
+    if (refs.generationJobId) {
+      const job = await getRepo(GenerationJobEntity).findOne({
+        where: { id: refs.generationJobId, organizationId },
+      });
+      if (!job) {
+        throw new NotFoundException('Generation job not found in this workspace.');
+      }
+    }
+  }
 
   async reserveAndCreateJob(
     input: ReserveGenerationJobInput,
@@ -102,6 +170,16 @@ export class GenerationQuotaService {
           resolvedProviderSlug: existing.providerSlug,
         };
       }
+
+      await this.assertWorkspaceForeignKeys(
+        input.organizationId,
+        {
+          projectId: input.projectId,
+          brandKitId: input.brandKitId,
+          productId: input.productId,
+        },
+        manager,
+      );
 
       const org = await orgRepo
         .createQueryBuilder('org')
@@ -253,6 +331,153 @@ export class GenerationQuotaService {
     return result;
   }
 
+  async cancelJobAndRefundAtomic(
+    organizationId: string,
+    generationJobId: string,
+    actorUserId: string,
+    reason = 'Job cancelled before completion',
+  ): Promise<{ job: GenerationJobEntity; refundedCredits: number; newBalance: number }> {
+    return this.dataSource.transaction(async (manager) => {
+      const jobRepo = manager.getRepository(GenerationJobEntity);
+      const variantRepo = manager.getRepository(GenerationVariantEntity);
+      const imageRepo = manager.getRepository(GeneratedImageEntity);
+      const videoRepo = manager.getRepository(GeneratedVideoEntity);
+      const renderRepo = manager.getRepository(RenderEntity);
+      const ugcRepo = manager.getRepository(UgcJobEntity);
+      const orgRepo = manager.getRepository(OrganizationEntity);
+      const usageRepo = manager.getRepository(UsageLogEntity);
+
+      const job = await jobRepo
+        .createQueryBuilder('job')
+        .setLock('pessimistic_write')
+        .where('job.id = :jobId', { jobId: generationJobId })
+        .andWhere('job.organization_id = :orgId', { orgId: organizationId })
+        .getOne();
+
+      if (!job) {
+        throw new NotFoundException('Generation job not found.');
+      }
+
+      if (
+        job.status === 'completed' ||
+        job.status === 'partially_completed' ||
+        job.status === 'failed' ||
+        job.status === 'cancelled'
+      ) {
+        throw new BadRequestException(`Cannot cancel job in "${job.status}" status.`);
+      }
+
+      const [variants, images, videos, renders, ugcJobs] = await Promise.all([
+        variantRepo.find({ where: { generationJobId, organizationId } }),
+        imageRepo.find({ where: { generationJobId, organizationId } }),
+        videoRepo.find({ where: { generationJobId, organizationId } }),
+        renderRepo.find({ where: { generationJobId, organizationId } }),
+        ugcRepo.find({ where: { generationJobId, organizationId } }),
+      ]);
+
+      if (
+        variants.some((v) => v.status === 'completed') ||
+        images.length > 0 ||
+        videos.some((v) => v.status === 'completed') ||
+        renders.some((r) => r.status === 'completed') ||
+        ugcJobs.some((u) => u.status === 'completed')
+      ) {
+        throw new BadRequestException(
+          'Cannot cancel job because output artifacts have already been generated.',
+        );
+      }
+
+      for (const variant of variants) {
+        if (variant.status === 'queued' || variant.status === 'processing') {
+          variant.status = 'failed';
+          variant.errorMessage = 'Cancelled by user';
+          variant.updatedBy = actorUserId;
+          await variantRepo.save(variant);
+        }
+      }
+
+      for (const video of videos) {
+        if (video.status === 'queued' || video.status === 'processing') {
+          video.status = 'failed';
+          video.updatedBy = actorUserId;
+          await videoRepo.save(video);
+        }
+      }
+
+      for (const render of renders) {
+        if (render.status === 'queued' || render.status === 'processing') {
+          render.status = 'failed';
+          render.errorMessage = 'Cancelled by user';
+          render.updatedBy = actorUserId;
+          await renderRepo.save(render);
+        }
+      }
+
+      for (const ugc of ugcJobs) {
+        if (ugc.status === 'queued' || ugc.status === 'processing') {
+          ugc.status = 'failed';
+          ugc.updatedBy = actorUserId;
+          await ugcRepo.save(ugc);
+        }
+      }
+
+      job.status = 'cancelled';
+      job.currentStage = 'cancelled';
+      job.completedAt = new Date();
+      job.updatedBy = actorUserId;
+
+      let refundedCredits = 0;
+      let newBalance = 0;
+
+      if (job.creditsCharged > 0) {
+        const org = await orgRepo
+          .createQueryBuilder('org')
+          .setLock('pessimistic_write')
+          .where('org.id = :orgId', { orgId: organizationId })
+          .getOne();
+
+        if (org) {
+          const originalChargeLog = await usageRepo.findOne({
+            where: { organizationId, generationJobId },
+            order: { createdAt: 'ASC' },
+          });
+
+          refundedCredits = job.creditsCharged;
+          org.creditBalance += refundedCredits;
+          org.updatedBy = actorUserId;
+          await orgRepo.save(org);
+          newBalance = org.creditBalance;
+
+          job.creditsCharged = 0;
+
+          await usageRepo.save(
+            usageRepo.create({
+              organizationId,
+              userId: actorUserId,
+              generationJobId,
+              providerSlug: job.providerSlug,
+              capability: job.jobType === 'seo_blog' ? 'llm' : job.jobType,
+              action: `${job.jobType}_refund`,
+              creditsDelta: refundedCredits,
+              balanceAfter: org.creditBalance,
+              billableAmountCents: originalChargeLog?.billableAmountCents
+                ? -originalChargeLog.billableAmountCents
+                : 0,
+              unitsConsumed: String(refundedCredits),
+              unitType: 'credits',
+              metadataJson: { reason },
+              createdBy: actorUserId,
+              updatedBy: actorUserId,
+            }),
+          );
+        }
+      }
+
+      const savedJob = await jobRepo.save(job);
+      return { job: savedJob, refundedCredits, newBalance };
+    });
+  }
+
   async refundReservedCredits(
     organizationId: string,
     generationJobId: string,
@@ -271,7 +496,11 @@ export class GenerationQuotaService {
         .andWhere('job.organization_id = :orgId', { orgId: organizationId })
         .getOne();
 
-      if (!job || job.creditsCharged <= 0) {
+      if (
+        !job ||
+        job.creditsCharged <= 0 ||
+        (job.status !== 'cancelled' && job.status !== 'failed')
+      ) {
         return { refundedCredits: 0, newBalance: 0 };
       }
 

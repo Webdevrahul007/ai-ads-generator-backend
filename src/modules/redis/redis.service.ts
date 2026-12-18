@@ -29,7 +29,7 @@ export function buildRedisOptions(config: RedisConfig): RedisOptions {
     lazyConnect: true,
     maxRetriesPerRequest: null,
     enableReadyCheck: true,
-    tls: config.tls ? {} : undefined,
+    tls: config.tls ? { minVersion: 'TLSv1.2', rejectUnauthorized: true } : undefined,
     retryStrategy: (times: number) => Math.min(times * 250, 5000),
   };
 }

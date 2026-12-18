@@ -22,6 +22,7 @@ export class WebhooksController {
   constructor(private readonly webhooksService: WebhooksService) {}
 
   @Public()
+  @RateLimit({ limit: 240, windowSec: 60, keyPrefix: 'webhooks:stripe', scope: 'ip' })
   @Post('stripe')
   handleStripeWebhook(
     @Req() req: RawBodyRequest<Request>,
@@ -31,32 +32,30 @@ export class WebhooksController {
   }
 
   @Public()
-  @RateLimit({ limit: 120, windowSec: 60, keyPrefix: 'webhooks:provider' })
+  @RateLimit({ limit: 120, windowSec: 60, keyPrefix: 'webhooks:provider', scope: 'ip' })
   @Post('providers/:source')
   handleProviderWebhook(
     @Param('source') source: string,
     @Req() req: RawBodyRequest<Request>,
     @Body() payload: Record<string, unknown>,
   ) {
-    const raw = req.rawBody ?? Buffer.from(JSON.stringify(payload ?? {}), 'utf8');
     return this.webhooksService.handleProviderWebhook(
       source,
-      raw,
+      req.rawBody,
       payload ?? {},
       req.headers as Record<string, string | string[] | undefined>,
     );
   }
 
   @Public()
-  @RateLimit({ limit: 120, windowSec: 60, keyPrefix: 'webhooks:shopify' })
+  @RateLimit({ limit: 120, windowSec: 60, keyPrefix: 'webhooks:shopify', scope: 'ip' })
   @Post('shopify')
   handleShopifyWebhook(
     @Req() req: RawBodyRequest<Request>,
     @Body() payload: Record<string, unknown>,
   ) {
-    const raw = req.rawBody ?? Buffer.from(JSON.stringify(payload ?? {}), 'utf8');
     return this.webhooksService.handleShopifyWebhook(
-      raw,
+      req.rawBody,
       payload ?? {},
       req.headers as Record<string, string | string[] | undefined>,
     );

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { validateExternalUrlSyntax } from '../../common/security/ssrf.util';
 import type { ImageGenMode, JobType } from '../../database/entities/media-generation.entities';
 
 export interface SvgCanvasLayer {
@@ -149,10 +150,7 @@ export function sanitizeSvgCanvasLayers(rawLayers: unknown[]): SvgCanvasLayer[] 
     const item = raw as Record<string, unknown>;
 
     const type = typeof item.type === 'string' && SAFE_LAYER_TYPES.has(item.type) ? item.type : 'text';
-    const safeUrl =
-      typeof item.imageUrl === 'string' && /^https?:\/\//i.test(item.imageUrl.trim())
-        ? item.imageUrl.trim().slice(0, 1024)
-        : undefined;
+    const safeUrl = sanitizeSafeLayerImageUrl(item.imageUrl);
 
     cleaned.push({
       id: typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 64) : `layer-${i + 1}`,
@@ -161,7 +159,7 @@ export function sanitizeSvgCanvasLayers(rawLayers: unknown[]): SvgCanvasLayer[] 
       y: toFiniteNumber(item.y, 0, -5000, 5000),
       width: toFiniteNumber(item.width, 200, 1, 5000),
       height: toFiniteNumber(item.height, 80, 1, 5000),
-      ...(typeof item.text === 'string' ? { text: item.text.slice(0, 500) } : {}),
+      ...(typeof item.text === 'string' ? { text: item.text.replace(/\0/g, '').slice(0, 500) } : {}),
       ...(typeof item.fill === 'string' ? { fill: sanitizeCssColor(item.fill, '#141414') } : {}),
       ...(typeof item.stroke === 'string'
         ? { stroke: sanitizeCssColor(item.stroke, 'transparent') }
@@ -272,6 +270,18 @@ function sanitizeCssColor(raw: string, fallback: string): string {
     return trimmed;
   }
   return fallback;
+}
+
+function sanitizeSafeLayerImageUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1024) return undefined;
+  try {
+    const parsed = validateExternalUrlSyntax(trimmed, { httpsOnly: true });
+    return parsed.toString().slice(0, 1024);
+  } catch {
+    return undefined;
+  }
 }
 
 function escapeHtmlText(text: string): string {

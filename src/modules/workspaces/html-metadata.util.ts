@@ -1,3 +1,5 @@
+import { validateExternalUrlSyntax } from '../../common/security/ssrf.util';
+
 export interface ExtractedBrandMetadata {
   name: string;
   domain: string;
@@ -48,10 +50,7 @@ function resolveMaybeRelativeUrl(candidate: string | null, baseUrl: string): str
   if (!candidate) return null;
   try {
     const resolved = new URL(candidate, baseUrl);
-    if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {
-      return resolved.toString();
-    }
-    return null;
+    return validateExternalUrlSyntax(resolved.toString(), { httpsOnly: true }).toString();
   } catch {
     return null;
   }

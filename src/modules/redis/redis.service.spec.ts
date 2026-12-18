@@ -29,7 +29,7 @@ test('buildRedisOptions configures lazyConnect, BullMQ-safe maxRetriesPerRequest
   });
 
   assert.equal(prodOpts.password, 'secret');
-  assert.deepEqual(prodOpts.tls, {});
+  assert.deepEqual(prodOpts.tls, { minVersion: 'TLSv1.2', rejectUnauthorized: true });
 });
 
 test('RELEASE_LOCK_LUA performs atomic token check before delete', () => {

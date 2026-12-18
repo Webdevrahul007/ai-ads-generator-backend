@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { validateExternalUrl } from '../../common/security/ssrf.util';
 import { GeneratedVideoEntity } from '../../database/entities/media-generation.entities';
 import { GenerationQuotaService } from '../media-generation/generation-quota.service';
 import { calculateGenerationCreditCost } from '../media-generation/studio-helpers.util';
@@ -35,6 +36,10 @@ export class VideoGenerationService {
       resolution,
     });
 
+    const safeImageUrl = dto.imageUrl?.trim()
+      ? (await validateExternalUrl(dto.imageUrl.trim(), { httpsOnly: true })).toString()
+      : null;
+
     const reserved = await this.quotaService.reserveAndCreateJob({
       organizationId,
       userId,
@@ -52,7 +57,7 @@ export class VideoGenerationService {
         resolution,
         aspectRatio,
         withAudio,
-        imageUrl: dto.imageUrl ?? null,
+        imageUrl: safeImageUrl,
       },
       creditsRequired,
     });
@@ -92,7 +97,7 @@ export class VideoGenerationService {
         durationSec,
         resolution,
         aspectRatio,
-        imageUrl: dto.imageUrl ?? null,
+        imageUrl: safeImageUrl,
         withAudio,
         projectId: dto.projectId ?? null,
         brandKitId: dto.brandKitId ?? null,

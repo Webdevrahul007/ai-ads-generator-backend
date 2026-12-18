@@ -4,11 +4,13 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
 import { encryptSecret, timingSafeEqualStrings } from '../../common/security/crypto.util';
+import { validateExternalUrl } from '../../common/security/ssrf.util';
 import type { AuthConfig } from '../../config/configuration';
 import { UserEntity } from '../../database/entities/identity.entities';
 import {
@@ -19,7 +21,7 @@ import {
   type ProviderCapability,
 } from '../../database/entities/platform-admin.entities';
 import { RedisService } from '../redis/redis.service';
-import { sanitizeUser } from '../auth/auth.service';
+import { AuthService, sanitizeUser } from '../auth/auth.service';
 import type {
   BootstrapAdminDto,
   UpdateFeatureFlagDto,
@@ -28,6 +30,8 @@ import type {
   UpsertAdminSettingDto,
   UpsertProviderSettingDto,
 } from './dto/admin.dto';
+
+export const ADMIN_BOOTSTRAP_CLAIMED_KEY = 'security.admin_bootstrap_claimed';
 
 @Injectable()
 export class AdminService {
@@ -46,28 +50,47 @@ export class AdminService {
     @InjectRepository(UserEntity)
     private readonly userRepo: Repository<UserEntity>,
     private readonly redisService: RedisService,
+    private readonly authService: AuthService,
     configService: ConfigService,
   ) {
     this.authConfig = configService.getOrThrow<AuthConfig>('auth');
   }
 
-  async bootstrapFirstAdmin(userId: string, dto: BootstrapAdminDto) {
+  async bootstrapFirstAdmin(
+    userId: string,
+    dto: BootstrapAdminDto,
+    currentSessionId?: string,
+  ) {
     const configuredSecret = this.authConfig.adminBootstrapSecret.trim();
-    if (configuredSecret) {
-      if (!dto.bootstrapSecret || !timingSafeEqualStrings(dto.bootstrapSecret, configuredSecret)) {
-        throw new ForbiddenException('Invalid admin bootstrap secret.');
-      }
+    if (!configuredSecret) {
+      throw new ServiceUnavailableException(
+        'Admin bootstrap is disabled because ADMIN_BOOTSTRAP_SECRET is not configured.',
+      );
+    }
+
+    const suppliedSecret =
+      typeof dto.bootstrapSecret === 'string' ? dto.bootstrapSecret.trim() : '';
+    if (!suppliedSecret || !timingSafeEqualStrings(suppliedSecret, configuredSecret)) {
+      throw new ForbiddenException('Invalid admin bootstrap secret.');
     }
 
     const promoted = await this.dataSource.transaction(async (manager) => {
       const uRepo = manager.getRepository(UserEntity);
+      const settingRepo = manager.getRepository(AdminSettingEntity);
+
+      const claimedRecord = await settingRepo.findOne({
+        where: { settingKey: ADMIN_BOOTSTRAP_CLAIMED_KEY },
+      });
+      if (claimedRecord) {
+        throw new ConflictException('Initial administrator bootstrap has already been completed.');
+      }
+
       const existingAdminCount = await uRepo.count({
         where: { systemRole: In(['admin', 'super_admin']) },
       });
-
-      if (existingAdminCount > 0 && !configuredSecret) {
+      if (existingAdminCount > 0) {
         throw new ConflictException(
-          'Initial administrator has already been claimed. Configure ADMIN_BOOTSTRAP_SECRET to promote additional admins.',
+          'Initial administrator has already been claimed. Additional admins must be promoted by an existing super_admin.',
         );
       }
 
@@ -78,11 +101,34 @@ export class AdminService {
 
       user.systemRole = 'super_admin';
       user.updatedBy = userId;
-      return uRepo.save(user);
+      const savedUser = await uRepo.save(user);
+
+      await settingRepo.save(
+        settingRepo.create({
+          settingKey: ADMIN_BOOTSTRAP_CLAIMED_KEY,
+          category: 'security',
+          valueJson: {
+            claimedByUserId: userId,
+            claimedAt: new Date().toISOString(),
+          },
+          description: 'Immutable one-time claim marker for initial super_admin bootstrap.',
+          isPublic: false,
+          createdBy: userId,
+          updatedBy: userId,
+        }),
+      );
+
+      return savedUser;
     });
+
+    await this.authService.revokeAllUserSessions(
+      promoted.id,
+      currentSessionId ? [currentSessionId] : [],
+    );
 
     return {
       promoted: true,
+      reauthRequired: true,
       user: sanitizeUser(promoted),
     };
   }
@@ -145,11 +191,20 @@ export class AdminService {
       }
     }
 
+    let validatedBaseUrl: string | undefined;
+    if (dto.baseUrl !== undefined) {
+      validatedBaseUrl = (
+        await validateExternalUrl(dto.baseUrl.trim(), { httpsOnly: true })
+      )
+        .toString()
+        .replace(/\/+$/, '');
+    }
+
     Object.assign(provider, {
       ...(dto.isEnabled !== undefined ? { isEnabled: dto.isEnabled } : {}),
       ...(dto.priority !== undefined ? { priority: dto.priority } : {}),
       ...(dto.healthStatus !== undefined ? { healthStatus: dto.healthStatus } : {}),
-      ...(dto.baseUrl !== undefined ? { baseUrl: dto.baseUrl } : {}),
+      ...(validatedBaseUrl !== undefined ? { baseUrl: validatedBaseUrl } : {}),
       ...(dto.rateLimitRpm !== undefined ? { rateLimitRpm: dto.rateLimitRpm } : {}),
       ...(dto.timeoutMs !== undefined ? { timeoutMs: dto.timeoutMs } : {}),
       ...(dto.supportsFallback !== undefined ? { supportsFallback: dto.supportsFallback } : {}),
@@ -256,6 +311,10 @@ export class AdminService {
   }
 
   async upsertAdminSetting(settingKey: string, adminUserId: string, dto: UpsertAdminSettingDto) {
+    if (settingKey.trim() === ADMIN_BOOTSTRAP_CLAIMED_KEY) {
+      throw new ForbiddenException('Admin bootstrap claim marker cannot be modified.');
+    }
+
     let setting = await this.adminSettingRepo.findOne({ where: { settingKey } });
     if (!setting) {
       setting = this.adminSettingRepo.create({
@@ -291,10 +350,38 @@ export class AdminService {
     const user = await this.userRepo.findOne({ where: { id: targetUserId } });
     if (!user) throw new NotFoundException('User not found.');
 
+    if (
+      targetUserId === adminUserId &&
+      (dto.systemRole !== user.systemRole || dto.isActive === false)
+    ) {
+      throw new BadRequestException(
+        'Administrators cannot change their own system role or deactivate themselves.',
+      );
+    }
+
+    const roleChanged = user.systemRole !== dto.systemRole;
+    const deactivated = dto.isActive === false && user.isActive;
+
+    if (
+      user.systemRole === 'super_admin' &&
+      (dto.systemRole !== 'super_admin' || dto.isActive === false)
+    ) {
+      const activeSuperAdminCount = await this.userRepo.count({
+        where: { systemRole: 'super_admin', isActive: true },
+      });
+      if (activeSuperAdminCount <= 1) {
+        throw new BadRequestException('Platform must retain at least one active super_admin.');
+      }
+    }
+
     user.systemRole = dto.systemRole;
     if (dto.isActive !== undefined) user.isActive = dto.isActive;
     user.updatedBy = adminUserId;
     await this.userRepo.save(user);
+
+    if (roleChanged || deactivated) {
+      await this.authService.revokeAllUserSessions(user.id);
+    }
 
     return sanitizeUser(user);
   }

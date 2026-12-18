@@ -145,6 +145,10 @@ export function validateSafeRedirectUrl(
     return defaultResolved;
   }
 
+  if (parsed.username || parsed.password) {
+    return defaultResolved;
+  }
+
   const allowedOrigins = new Set(
     allowedBaseUrls
       .filter(Boolean)

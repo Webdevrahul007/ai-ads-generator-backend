@@ -35,7 +35,7 @@ export class UpdateProfileDto {
   timezone?: string;
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true, require_tld: false })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   avatarUrl?: string;
 }

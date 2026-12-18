@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Injectable,
   NotFoundException,
   OnModuleDestroy,
@@ -27,6 +28,7 @@ import {
   DEFAULT_QUEUE_JOB_OPTIONS,
   normalizeBullPrefix,
   redactSensitivePayload,
+  scopeQueueIdempotencyKey,
 } from './queue-policy.util';
 import {
   ALL_QUEUE_NAMES,
@@ -46,6 +48,8 @@ export class QueueManagerService implements OnModuleInit, OnModuleDestroy {
   private readonly queues = new Map<QueueName, Queue>();
   private readonly bullConnection: Redis;
   private readonly bullPrefix: string;
+  private readonly cancelKeyPrefix = 'cancel:gen:';
+  private readonly cancelMarkerTtlSec = 3600;
 
   constructor(
     configService: ConfigService,
@@ -67,7 +71,7 @@ export class QueueManagerService implements OnModuleInit, OnModuleDestroy {
       port: redisConfig.port,
       password: redisConfig.password || undefined,
       db: redisConfig.db,
-      tls: redisConfig.tls ? {} : undefined,
+      tls: redisConfig.tls ? { minVersion: 'TLSv1.2', rejectUnauthorized: true } : undefined,
       lazyConnect: true,
       maxRetriesPerRequest: null,
       enableReadyCheck: true,
@@ -131,21 +135,39 @@ export class QueueManagerService implements OnModuleInit, OnModuleDestroy {
       throw new Error(`Unknown queue "${queueName}"`);
     }
 
-    if (options.idempotencyKey && this.redisService.client.status === 'ready') {
+    if (
+      options.generationJobId &&
+      queueName !== QUEUE_NAMES.DLQ &&
+      (await this.isGenerationJobCancelled(options.generationJobId, options.organizationId))
+    ) {
+      throw new BadRequestException('Generation job was cancelled.');
+    }
+
+    const payloadOrgId =
+      typeof payload.organizationId === 'string' && payload.organizationId.trim()
+        ? payload.organizationId.trim()
+        : undefined;
+    const effectiveOrgId = options.organizationId?.trim() || payloadOrgId;
+    const tenantScope = effectiveOrgId || 'platform';
+    const scopedIdempotencyKey = options.idempotencyKey
+      ? scopeQueueIdempotencyKey(tenantScope, options.idempotencyKey)
+      : null;
+
+    if (options.idempotencyKey && scopedIdempotencyKey && this.redisService.client.status === 'ready') {
       const claimed = await this.redisService.claimIdempotencyKey(
-        `queue:${queueName}:${options.idempotencyKey}`,
+        `queue:${queueName}:${scopedIdempotencyKey}`,
         jobName,
         60 * 60 * 1000,
       );
       if (!claimed) {
-        const existingId = buildBullJobId(queueName, options.idempotencyKey);
+        const existingId = buildBullJobId(queueName, options.idempotencyKey, tenantScope);
         return { bullJobId: existingId, queueName, deduplicated: true };
       }
     }
 
     const defaults = DEFAULT_QUEUE_JOB_OPTIONS[queueName];
     const customJobId = options.idempotencyKey
-      ? buildBullJobId(queueName, options.idempotencyKey)
+      ? buildBullJobId(queueName, options.idempotencyKey, tenantScope)
       : options.jobId;
 
     const mergedOptions: JobsOptions = {
@@ -161,9 +183,9 @@ export class QueueManagerService implements OnModuleInit, OnModuleDestroy {
       queueName,
       bullJobId,
       generationJobId: options.generationJobId ?? null,
-      organizationId: options.organizationId ?? null,
+      organizationId: effectiveOrgId ?? null,
       jobName,
-      idempotencyKey: options.idempotencyKey ?? null,
+      idempotencyKey: scopedIdempotencyKey ? scopedIdempotencyKey.slice(0, 128) : null,
       status: 'waiting',
       attemptsMade: 0,
       maxAttempts: mergedOptions.attempts ?? 3,
@@ -269,6 +291,79 @@ export class QueueManagerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  async markGenerationJobCancelled(generationJobId: string): Promise<void> {
+    if (this.redisService.client.status === 'ready') {
+      await this.redisService.client
+        .set(`${this.cancelKeyPrefix}${generationJobId}`, '1', 'EX', this.cancelMarkerTtlSec)
+        .catch(() => undefined);
+    }
+  }
+
+  async isGenerationJobCancelled(
+    generationJobId: string,
+    organizationId?: string,
+  ): Promise<boolean> {
+    if (!generationJobId) return false;
+
+    if (this.redisService.client.status === 'ready') {
+      const marker = await this.redisService.client
+        .get(`${this.cancelKeyPrefix}${generationJobId}`)
+        .catch(() => null);
+      if (marker === '1') {
+        return true;
+      }
+    }
+
+    const job = await this.genJobRepo
+      .findOne({
+        where: organizationId ? { id: generationJobId, organizationId } : { id: generationJobId },
+      })
+      .catch(() => null);
+
+    if (!job) return false;
+
+    return job.status === 'cancelled' || (job.creditsReserved > 0 && job.creditsCharged === 0);
+  }
+
+  async cancelGenerationQueueJobs(
+    generationJobId: string,
+    organizationId: string,
+  ): Promise<{ removedCount: number }> {
+    await this.markGenerationJobCancelled(generationJobId);
+
+    const records = await this.queueRecordRepo
+      .find({ where: { generationJobId, organizationId } })
+      .catch(() => []);
+
+    let removedCount = 0;
+    for (const record of records) {
+      if (this.isRedisReady()) {
+        const queue = this.queues.get(record.queueName as QueueName);
+        if (queue) {
+          const bullJob = await queue.getJob(record.bullJobId).catch(() => null);
+          if (bullJob) {
+            await bullJob
+              .remove()
+              .then(() => {
+                removedCount += 1;
+              })
+              .catch(() => undefined);
+          }
+        }
+      }
+
+      if (record.status !== 'completed' && record.status !== 'dead_letter') {
+        await this.markQueueRecordStatus(record.queueName, record.bullJobId, {
+          status: 'failed',
+          failedReason: 'Cancelled by user',
+          finishedAt: new Date(),
+        });
+      }
+    }
+
+    return { removedCount };
+  }
+
   async updateGenerationJobProgress(
     generationJobId: string,
     organizationId: string,
@@ -285,9 +380,16 @@ export class QueueManagerService implements OnModuleInit, OnModuleDestroy {
       completedAt?: Date | null;
     },
   ): Promise<void> {
+    if (patch.status !== 'cancelled') {
+      const cancelled = await this.isGenerationJobCancelled(generationJobId, organizationId);
+      if (cancelled) {
+        return;
+      }
+    }
+
     try {
       await this.genJobRepo.update(
-        { id: generationJobId },
+        { id: generationJobId, organizationId },
         patch as Parameters<Repository<GenerationJobEntity>['update']>[1],
       );
     } catch (err) {
@@ -363,6 +465,13 @@ export class QueueManagerService implements OnModuleInit, OnModuleDestroy {
     const record = await this.queueRecordRepo.findOne({ where: { id: recordId } });
     if (!record || record.status !== 'dead_letter') {
       throw new NotFoundException('Dead-letter queue record not found.');
+    }
+
+    if (
+      record.generationJobId &&
+      (await this.isGenerationJobCancelled(record.generationJobId, record.organizationId ?? undefined))
+    ) {
+      throw new BadRequestException('Cannot replay a cancelled generation job.');
     }
 
     const queueName = record.queueName as QueueName;

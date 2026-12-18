@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { CurrentOrg, CurrentUser, OrgRoles } from '../../common/auth/auth.decorators';
 import type { ActiveOrgContext, AuthenticatedUser } from '../../common/auth/auth.types';
+import { RateLimit } from '../../common/guards/rate-limit.guard';
 import { OrgAccessGuard } from '../auth/guards/org-access.guard';
 import {
   AddMemberDto,
@@ -38,6 +39,7 @@ export class WorkspacesController {
     return this.workspacesService.listWorkspacesForUser(user.id);
   }
 
+  @RateLimit({ limit: 10, windowSec: 60, keyPrefix: 'workspaces:create' })
   @Post()
   createWorkspace(@CurrentUser() user: AuthenticatedUser, @Body() dto: CreateWorkspaceDto) {
     return this.workspacesService.createWorkspace(user.id, dto);
@@ -72,6 +74,7 @@ export class WorkspacesController {
 
   @UseGuards(OrgAccessGuard)
   @OrgRoles('admin')
+  @RateLimit({ limit: 30, windowSec: 60, keyPrefix: 'workspaces:members:add' })
   @Post(':orgId/members')
   addMember(
     @Param('orgId') orgId: string,
@@ -167,6 +170,7 @@ export class WorkspacesController {
 
   @UseGuards(OrgAccessGuard)
   @OrgRoles('editor')
+  @RateLimit({ limit: 15, windowSec: 60, keyPrefix: 'brandkits:extract' })
   @Post(':orgId/brand-kits/extract')
   extractBrandKit(
     @Param('orgId') orgId: string,
@@ -221,6 +225,7 @@ export class WorkspacesController {
 
   @UseGuards(OrgAccessGuard)
   @OrgRoles('editor')
+  @RateLimit({ limit: 20, windowSec: 60, keyPrefix: 'products:import-url' })
   @Post(':orgId/products/import-url')
   importProductUrl(
     @Param('orgId') orgId: string,
@@ -253,6 +258,7 @@ export class WorkspacesController {
 
   @UseGuards(OrgAccessGuard)
   @OrgRoles('admin')
+  @RateLimit({ limit: 10, windowSec: 60, keyPrefix: 'shopify:connect' })
   @Post(':orgId/shopify/connect')
   connectShopify(
     @Param('orgId') orgId: string,
@@ -271,6 +277,7 @@ export class WorkspacesController {
 
   @UseGuards(OrgAccessGuard)
   @OrgRoles('editor')
+  @RateLimit({ limit: 10, windowSec: 60, keyPrefix: 'shopify:sync' })
   @Post(':orgId/shopify/sync')
   syncShopifyProducts(@Param('orgId') orgId: string, @CurrentUser() user: AuthenticatedUser) {
     return this.workspacesService.syncShopifyProducts(orgId, user.id);

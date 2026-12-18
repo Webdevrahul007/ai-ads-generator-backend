@@ -77,6 +77,7 @@ export class MediaGenerationController {
   }
 
   @OrgRoles('editor')
+  @RateLimit({ limit: 30, windowSec: 60, keyPrefix: 'studio:job:cancel' })
   @Post('generation-jobs/:jobId/cancel')
   cancelGenerationJob(
     @Param('orgId') orgId: string,
@@ -97,6 +98,24 @@ export class MediaGenerationController {
     @Body() dto: PresignAssetUploadDto,
   ) {
     return this.mediaService.presignAndRegisterAsset(orgId, user.id, dto);
+  }
+
+  @OrgRoles('editor')
+  @RateLimit({ limit: 40, windowSec: 60, keyPrefix: 'assets:confirm' })
+  @Post('assets/:assetId/confirm')
+  confirmAssetUpload(
+    @Param('orgId') orgId: string,
+    @Param('assetId') assetId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.mediaService.confirmAssetUpload(orgId, assetId, user.id);
+  }
+
+  @OrgRoles('viewer')
+  @RateLimit({ limit: 60, windowSec: 60, keyPrefix: 'assets:download' })
+  @Get('assets/:assetId/download')
+  getAssetDownloadUrl(@Param('orgId') orgId: string, @Param('assetId') assetId: string) {
+    return this.mediaService.getAssetDownloadUrl(orgId, assetId);
   }
 
   @OrgRoles('viewer')
@@ -158,6 +177,7 @@ export class MediaGenerationController {
   }
 
   @OrgRoles('editor')
+  @RateLimit({ limit: 30, windowSec: 60, keyPrefix: 'library:duplicate' })
   @Post('library/:itemId/duplicate')
   duplicateLibraryItem(
     @Param('orgId') orgId: string,
@@ -182,6 +202,7 @@ export class MediaGenerationController {
   }
 
   @OrgRoles('editor')
+  @RateLimit({ limit: 30, windowSec: 60, keyPrefix: 'shares:create' })
   @Post('shares')
   createShare(
     @Param('orgId') orgId: string,
@@ -204,7 +225,7 @@ export class PublicSharesViewerController {
   constructor(private readonly libraryShares: LibrarySharesService) {}
 
   @Public()
-  @RateLimit({ limit: 60, windowSec: 60, keyPrefix: 'shares:view' })
+  @RateLimit({ limit: 60, windowSec: 60, keyPrefix: 'shares:view', scope: 'ip' })
   @Get(':shareSlug')
   viewShare(
     @Param('shareSlug') shareSlug: string,
@@ -214,7 +235,7 @@ export class PublicSharesViewerController {
   }
 
   @Public()
-  @RateLimit({ limit: 20, windowSec: 60, keyPrefix: 'shares:verify' })
+  @RateLimit({ limit: 10, windowSec: 60, keyPrefix: 'shares:verify', scope: 'ip', failClosed: true })
   @Post(':shareSlug/verify')
   verifyProtectedShare(
     @Param('shareSlug') shareSlug: string,

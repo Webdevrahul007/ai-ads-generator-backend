@@ -31,6 +31,8 @@ import type {
   VideoJobPayload,
 } from '../queue.constants';
 
+export const JOB_CANCELLED_ERROR_MESSAGE = 'Generation job was cancelled.';
+
 @Injectable()
 export class GenerationWorkersProcessor {
   constructor(
@@ -52,8 +54,23 @@ export class GenerationWorkersProcessor {
     this.logger.setContext(GenerationWorkersProcessor.name);
   }
 
+  private async assertNotCancelled(
+    generationJobId: string,
+    organizationId: string,
+  ): Promise<void> {
+    const cancelled = await this.queueManager.isGenerationJobCancelled?.(
+      generationJobId,
+      organizationId,
+    );
+    if (cancelled) {
+      throw new UnrecoverableError(JOB_CANCELLED_ERROR_MESSAGE);
+    }
+  }
+
   async processImageJob(job: Job<ImageJobPayload>): Promise<Record<string, unknown>> {
     const data = job.data;
+    await this.assertNotCancelled(data.generationJobId, data.organizationId);
+
     await this.queueManager.updateGenerationJobProgress(data.generationJobId, data.organizationId, {
       status: 'processing',
       progressPct: 15,
@@ -69,6 +86,7 @@ export class GenerationWorkersProcessor {
           correlationId: data.correlationId,
         },
         async (adapter, ctx) => {
+          await this.assertNotCancelled(data.generationJobId, data.organizationId);
           if (!adapter.generateImage) {
             throw new Error(`Adapter "${adapter.slug}" does not support image generation.`);
           }
@@ -85,6 +103,8 @@ export class GenerationWorkersProcessor {
         },
       );
 
+      await this.assertNotCancelled(data.generationJobId, data.organizationId);
+
       await this.queueManager.updateGenerationJobProgress(
         data.generationJobId,
         data.organizationId,
@@ -98,6 +118,7 @@ export class GenerationWorkersProcessor {
 
       const savedImages: Array<{ id: string; imageUrl: string | null }> = [];
       for (let idx = 0; idx < result.data.images.length; idx += 1) {
+        await this.assertNotCancelled(data.generationJobId, data.organizationId);
         const artifact = result.data.images[idx];
         const persisted = await this.persistGeneratedImageArtifact({
           data,
@@ -112,6 +133,8 @@ export class GenerationWorkersProcessor {
         });
         savedImages.push(persisted);
       }
+
+      await this.assertNotCancelled(data.generationJobId, data.organizationId);
 
       const summary = {
         providerUsed: result.providerUsed,
@@ -147,6 +170,9 @@ export class GenerationWorkersProcessor {
 
       return summary;
     } catch (err) {
+      if (await this.isCancelledAbort(data.generationJobId, data.organizationId, err)) {
+        throw new UnrecoverableError(JOB_CANCELLED_ERROR_MESSAGE);
+      }
       if (data.variantId) {
         await this.syncVariantCompletion({
           generationJobId: data.generationJobId,
@@ -156,12 +182,14 @@ export class GenerationWorkersProcessor {
           errorMessage: err instanceof Error ? err.message : 'Image generation failed',
         });
       }
-      throw this.wrapAndReportFailure(data.generationJobId, data.organizationId, err);
+      throw await this.wrapAndReportFailure(data.generationJobId, data.organizationId, err);
     }
   }
 
   async processVideoJob(job: Job<VideoJobPayload>): Promise<Record<string, unknown>> {
     const data = job.data;
+    await this.assertNotCancelled(data.generationJobId, data.organizationId);
+
     await this.queueManager.updateGenerationJobProgress(data.generationJobId, data.organizationId, {
       status: 'processing',
       progressPct: 10,
@@ -177,6 +205,7 @@ export class GenerationWorkersProcessor {
           correlationId: data.correlationId,
         },
         async (adapter, ctx) => {
+          await this.assertNotCancelled(data.generationJobId, data.organizationId);
           if (!adapter.generateVideo) {
             throw new Error(`Adapter "${adapter.slug}" does not support video generation.`);
           }
@@ -208,14 +237,17 @@ export class GenerationWorkersProcessor {
                 },
               );
             },
+            () => this.assertNotCancelled(data.generationJobId, data.organizationId),
           );
         },
       );
 
+      await this.assertNotCancelled(data.generationJobId, data.organizationId);
+
       const finalOutput = submitResult.data;
       if (data.generatedVideoId) {
         await this.videoRepo.update(
-          { id: data.generatedVideoId },
+          { id: data.generatedVideoId, organizationId: data.organizationId },
           {
             providerSlug: submitResult.providerUsed,
             modelName: finalOutput.modelUsed,
@@ -263,8 +295,13 @@ export class GenerationWorkersProcessor {
 
       return summary;
     } catch (err) {
+      if (await this.isCancelledAbort(data.generationJobId, data.organizationId, err)) {
+        throw new UnrecoverableError(JOB_CANCELLED_ERROR_MESSAGE);
+      }
       if (data.generatedVideoId) {
-        await this.videoRepo.update({ id: data.generatedVideoId }, { status: 'failed' }).catch(() => undefined);
+        await this.videoRepo
+          .update({ id: data.generatedVideoId, organizationId: data.organizationId }, { status: 'failed' })
+          .catch(() => undefined);
       }
       if (data.variantId) {
         await this.syncVariantCompletion({
@@ -275,7 +312,7 @@ export class GenerationWorkersProcessor {
           errorMessage: err instanceof Error ? err.message : 'Video generation failed',
         });
       }
-      throw this.wrapAndReportFailure(data.generationJobId, data.organizationId, err);
+      throw await this.wrapAndReportFailure(data.generationJobId, data.organizationId, err);
     }
   }
 
@@ -283,6 +320,8 @@ export class GenerationWorkersProcessor {
     job: Job<ShotstackRenderJobPayload>,
   ): Promise<Record<string, unknown>> {
     const data = job.data;
+    await this.assertNotCancelled(data.generationJobId, data.organizationId);
+
     await this.queueManager.updateGenerationJobProgress(data.generationJobId, data.organizationId, {
       status: 'processing',
       progressPct: 15,
@@ -298,6 +337,7 @@ export class GenerationWorkersProcessor {
           correlationId: data.correlationId,
         },
         async (adapter, ctx) => {
+          await this.assertNotCancelled(data.generationJobId, data.organizationId);
           if (!adapter.submitRender) {
             throw new Error(`Adapter "${adapter.slug}" does not support timeline rendering.`);
           }
@@ -328,14 +368,17 @@ export class GenerationWorkersProcessor {
                 },
               );
             },
+            () => this.assertNotCancelled(data.generationJobId, data.organizationId),
           );
         },
       );
 
+      await this.assertNotCancelled(data.generationJobId, data.organizationId);
+
       const finalOutput = renderResult.data;
       if (data.renderId) {
         await this.renderRepo.update(
-          { id: data.renderId },
+          { id: data.renderId, organizationId: data.organizationId },
           {
             externalRenderId: finalOutput.externalRenderId,
             outputUrl: finalOutput.outputUrl ?? null,
@@ -381,10 +424,13 @@ export class GenerationWorkersProcessor {
 
       return summary;
     } catch (err) {
+      if (await this.isCancelledAbort(data.generationJobId, data.organizationId, err)) {
+        throw new UnrecoverableError(JOB_CANCELLED_ERROR_MESSAGE);
+      }
       if (data.renderId) {
         await this.renderRepo
           .update(
-            { id: data.renderId },
+            { id: data.renderId, organizationId: data.organizationId },
             { status: 'failed', errorMessage: err instanceof Error ? err.message : 'Render failed' },
           )
           .catch(() => undefined);
@@ -398,12 +444,14 @@ export class GenerationWorkersProcessor {
           errorMessage: err instanceof Error ? err.message : 'Render failed',
         });
       }
-      throw this.wrapAndReportFailure(data.generationJobId, data.organizationId, err);
+      throw await this.wrapAndReportFailure(data.generationJobId, data.organizationId, err);
     }
   }
 
   async processUgcJob(job: Job<UgcJobPayload>): Promise<Record<string, unknown>> {
     const data = job.data;
+    await this.assertNotCancelled(data.generationJobId, data.organizationId);
+
     await this.queueManager.updateGenerationJobProgress(data.generationJobId, data.organizationId, {
       status: 'processing',
       progressPct: 15,
@@ -419,6 +467,7 @@ export class GenerationWorkersProcessor {
           correlationId: data.correlationId,
         },
         async (adapter, ctx) => {
+          await this.assertNotCancelled(data.generationJobId, data.organizationId);
           if (!adapter.createUgcVideo) {
             throw new Error(`Adapter "${adapter.slug}" does not support UGC generation.`);
           }
@@ -453,14 +502,17 @@ export class GenerationWorkersProcessor {
                 },
               );
             },
+            () => this.assertNotCancelled(data.generationJobId, data.organizationId),
           );
         },
       );
 
+      await this.assertNotCancelled(data.generationJobId, data.organizationId);
+
       const finalOutput = ugcResult.data;
       if (data.ugcJobId) {
         await this.ugcRepo.update(
-          { id: data.ugcJobId },
+          { id: data.ugcJobId, organizationId: data.organizationId },
           {
             providerSlug: ugcResult.providerUsed as 'heygen' | 'creatify',
             externalJobId: finalOutput.externalJobId,
@@ -508,8 +560,13 @@ export class GenerationWorkersProcessor {
 
       return summary;
     } catch (err) {
+      if (await this.isCancelledAbort(data.generationJobId, data.organizationId, err)) {
+        throw new UnrecoverableError(JOB_CANCELLED_ERROR_MESSAGE);
+      }
       if (data.ugcJobId) {
-        await this.ugcRepo.update({ id: data.ugcJobId }, { status: 'failed' }).catch(() => undefined);
+        await this.ugcRepo
+          .update({ id: data.ugcJobId, organizationId: data.organizationId }, { status: 'failed' })
+          .catch(() => undefined);
       }
       if (data.variantId) {
         await this.syncVariantCompletion({
@@ -520,7 +577,7 @@ export class GenerationWorkersProcessor {
           errorMessage: err instanceof Error ? err.message : 'UGC generation failed',
         });
       }
-      throw this.wrapAndReportFailure(data.generationJobId, data.organizationId, err);
+      throw await this.wrapAndReportFailure(data.generationJobId, data.organizationId, err);
     }
   }
 
@@ -534,6 +591,15 @@ export class GenerationWorkersProcessor {
     previewUrl?: string | null;
     errorMessage?: string | null;
   }): Promise<void> {
+    if (
+      await this.queueManager.isGenerationJobCancelled?.(
+        params.generationJobId,
+        params.organizationId,
+      )
+    ) {
+      return;
+    }
+
     await this.variantRepo
       .update(
         { id: params.variantId, organizationId: params.organizationId },
@@ -558,7 +624,7 @@ export class GenerationWorkersProcessor {
     });
 
     const allVariants = await this.variantRepo
-      .find({ where: { generationJobId: params.generationJobId } })
+      .find({ where: { generationJobId: params.generationJobId, organizationId: params.organizationId } })
       .catch(() => []);
     if (!allVariants.length) return;
 
@@ -598,7 +664,11 @@ export class GenerationWorkersProcessor {
     maxWaitMs: number,
     intervalMs: number,
     onProgress: (pct: number) => Promise<void>,
+    checkCancelled?: () => Promise<void>,
   ): Promise<T> {
+    if (checkCancelled) {
+      await checkCancelled();
+    }
     if (initial.status === 'completed' || initial.status === 'failed') {
       return initial;
     }
@@ -609,8 +679,14 @@ export class GenerationWorkersProcessor {
 
     while (Date.now() - start < maxWaitMs) {
       await sleep(intervalMs);
+      if (checkCancelled) {
+        await checkCancelled();
+      }
       tick += 1;
       current = await pollFn();
+      if (checkCancelled) {
+        await checkCancelled();
+      }
       if (current.status === 'completed' || current.status === 'failed') {
         return current;
       }
@@ -640,13 +716,17 @@ export class GenerationWorkersProcessor {
       if (params.base64) {
         buffer = Buffer.from(params.base64, 'base64');
       } else if (params.url) {
-        const res = await safeFetch(params.url, { timeoutMs: 12_000 });
+        const res = await safeFetch(params.url, { httpsOnly: true, timeoutMs: 12_000 });
         if (res.ok) {
           buffer = Buffer.from(await res.arrayBuffer());
         }
       }
 
       if (buffer && buffer.byteLength > 0) {
+        await this.assertNotCancelled(
+          params.data.generationJobId,
+          params.data.organizationId,
+        );
         const storageMeta = this.storageService.getStorageSummary();
         const uploaded = await this.storageService.uploadBuffer({
           organizationId: params.data.organizationId,
@@ -677,11 +757,22 @@ export class GenerationWorkersProcessor {
         assetId = savedAsset.id;
       }
     } catch (err) {
+      if (
+        err instanceof UnrecoverableError &&
+        err.message === JOB_CANCELLED_ERROR_MESSAGE
+      ) {
+        throw err;
+      }
       this.logger.warn(
         { err, generationJobId: params.data.generationJobId },
         'Generated image storage upload skipped; retaining remote URL if present',
       );
     }
+
+    await this.assertNotCancelled(
+      params.data.generationJobId,
+      params.data.organizationId,
+    );
 
     const imageEntity = this.imageRepo.create({
       organizationId: params.data.organizationId,
@@ -704,13 +795,30 @@ export class GenerationWorkersProcessor {
     return { id: saved.id, imageUrl: saved.imageUrl };
   }
 
-  private wrapAndReportFailure(
+  private async isCancelledAbort(
     generationJobId: string,
     organizationId: string,
     err: unknown,
-  ): Error {
+  ): Promise<boolean> {
+    if (err instanceof UnrecoverableError && err.message === JOB_CANCELLED_ERROR_MESSAGE) {
+      return true;
+    }
+    return Boolean(
+      await this.queueManager.isGenerationJobCancelled?.(generationJobId, organizationId),
+    );
+  }
+
+  private async wrapAndReportFailure(
+    generationJobId: string,
+    organizationId: string,
+    err: unknown,
+  ): Promise<Error> {
+    if (await this.isCancelledAbort(generationJobId, organizationId, err)) {
+      return new UnrecoverableError(JOB_CANCELLED_ERROR_MESSAGE);
+    }
+
     const classified = classifyProviderError(err);
-    void this.queueManager.updateGenerationJobProgress(generationJobId, organizationId, {
+    await this.queueManager.updateGenerationJobProgress(generationJobId, organizationId, {
       currentStage: 'retrying_or_failed',
       errorCode: classified.code,
       errorMessage: classified.message,

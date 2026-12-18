@@ -29,6 +29,14 @@ interface AuthedSocket extends Socket {
   };
 }
 
+export function buildOrgRoom(organizationId: string): string {
+  return `org:${organizationId}`;
+}
+
+export function buildOrgJobRoom(organizationId: string, jobId: string): string {
+  return `org:${organizationId}:job:${jobId}`;
+}
+
 @WebSocketGateway({
   namespace: '/ws',
   cors: {
@@ -66,10 +74,12 @@ export class RealtimeGateway
 
   onModuleInit(): void {
     this.busSub = this.realtimeBus.observeAll().subscribe((event) => {
-      if (!this.server) return;
-      this.server.to(`org:${event.organizationId}`).emit(event.event, event);
+      if (!this.server || !event.organizationId) return;
+      this.server.to(buildOrgRoom(event.organizationId)).emit(event.event, event);
       if (event.generationJobId) {
-        this.server.to(`job:${event.generationJobId}`).emit(event.event, event);
+        this.server
+          .to(buildOrgJobRoom(event.organizationId, event.generationJobId))
+          .emit(event.event, event);
       }
     });
   }
@@ -95,12 +105,9 @@ export class RealtimeGateway
         return;
       }
 
-      if (this.redisService.client.status === 'ready') {
-        const revoked = await this.redisService.client.get(`revoked_sid:${payload.sid}`);
-        if (revoked) {
-          client.disconnect(true);
-          return;
-        }
+      if (await this.isSessionRevoked(payload.sid)) {
+        client.disconnect(true);
+        return;
       }
 
       client.data.user = {
@@ -123,7 +130,7 @@ export class RealtimeGateway
 
     for (const [orgId, users] of this.onlineUsersByOrg.entries()) {
       if (users.delete(userId)) {
-        this.server?.to(`org:${orgId}`).emit('presence:update', {
+        this.server?.to(buildOrgRoom(orgId)).emit('presence:update', {
           organizationId: orgId,
           onlineUserIds: Array.from(users),
         });
@@ -137,24 +144,30 @@ export class RealtimeGateway
     @MessageBody() body: { organizationId?: string },
   ) {
     const user = client.data.user;
-    if (!user || !body?.organizationId) {
+    const organizationId = body?.organizationId?.trim();
+    if (!user || !organizationId) {
       return { ok: false, error: 'Missing organizationId' };
     }
 
-    const member = await this.verifyMembership(body.organizationId, user.id);
+    if (await this.isSessionRevoked(user.sessionId)) {
+      client.disconnect(true);
+      return { ok: false, error: 'Session revoked' };
+    }
+
+    const member = await this.verifyMembership(organizationId, user.id);
     if (!member) {
       return { ok: false, error: 'Forbidden' };
     }
 
-    const room = `org:${body.organizationId}`;
+    const room = buildOrgRoom(organizationId);
     await client.join(room);
 
-    const set = this.onlineUsersByOrg.get(body.organizationId) ?? new Set<string>();
+    const set = this.onlineUsersByOrg.get(organizationId) ?? new Set<string>();
     set.add(user.id);
-    this.onlineUsersByOrg.set(body.organizationId, set);
+    this.onlineUsersByOrg.set(organizationId, set);
 
     this.server.to(room).emit('presence:update', {
-      organizationId: body.organizationId,
+      organizationId,
       onlineUserIds: Array.from(set),
     });
 
@@ -167,37 +180,47 @@ export class RealtimeGateway
     @MessageBody() body: { organizationId?: string; jobId?: string },
   ) {
     const user = client.data.user;
-    if (!user || !body?.organizationId || !body?.jobId) {
+    const organizationId = body?.organizationId?.trim();
+    const jobId = body?.jobId?.trim();
+    if (!user || !organizationId || !jobId) {
       return { ok: false, error: 'Missing organizationId or jobId' };
     }
 
-    const member = await this.verifyMembership(body.organizationId, user.id);
+    if (await this.isSessionRevoked(user.sessionId)) {
+      client.disconnect(true);
+      return { ok: false, error: 'Session revoked' };
+    }
+
+    const member = await this.verifyMembership(organizationId, user.id);
     if (!member) {
       return { ok: false, error: 'Forbidden' };
     }
 
-    await client.join(`job:${body.jobId}`);
-
     const snapshot = await this.jobRepo
-      .findOne({ where: { id: body.jobId, organizationId: body.organizationId } })
+      .findOne({ where: { id: jobId, organizationId } })
       .catch(() => null);
 
-    if (snapshot) {
-      client.emit('job.snapshot', {
-        generationJobId: snapshot.id,
-        organizationId: snapshot.organizationId,
-        status: snapshot.status,
-        progressPct: snapshot.progressPct,
-        currentStage: snapshot.currentStage,
-        providerSlug: snapshot.providerSlug,
-        fallbackUsed: snapshot.fallbackUsed,
-        outputSummaryJson: snapshot.outputSummaryJson,
-        errorCode: snapshot.errorCode,
-        errorMessage: snapshot.errorMessage,
-      });
+    if (!snapshot || snapshot.organizationId !== organizationId) {
+      return { ok: false, error: 'Job not found in workspace' };
     }
 
-    return { ok: true, jobId: body.jobId };
+    const jobRoom = buildOrgJobRoom(snapshot.organizationId, snapshot.id);
+    await client.join(jobRoom);
+
+    client.emit('job.snapshot', {
+      generationJobId: snapshot.id,
+      organizationId: snapshot.organizationId,
+      status: snapshot.status,
+      progressPct: snapshot.progressPct,
+      currentStage: snapshot.currentStage,
+      providerSlug: snapshot.providerSlug,
+      fallbackUsed: snapshot.fallbackUsed,
+      outputSummaryJson: snapshot.outputSummaryJson,
+      errorCode: snapshot.errorCode,
+      errorMessage: snapshot.errorMessage,
+    });
+
+    return { ok: true, room: jobRoom, jobId: snapshot.id };
   }
 
   @SubscribeMessage('canvas:patch')
@@ -206,25 +229,42 @@ export class RealtimeGateway
     @MessageBody() body: { organizationId?: string; imageId?: string; layers?: unknown[] },
   ) {
     const user = client.data.user;
-    if (!user || !body?.organizationId || !body?.imageId || !Array.isArray(body.layers)) {
+    const organizationId = body?.organizationId?.trim();
+    const imageId = body?.imageId?.trim();
+    if (!user || !organizationId || !imageId || !Array.isArray(body.layers)) {
       return { ok: false, error: 'Invalid canvas patch payload' };
     }
 
-    const member = await this.verifyMembership(body.organizationId, user.id);
+    if (await this.isSessionRevoked(user.sessionId)) {
+      client.disconnect(true);
+      return { ok: false, error: 'Session revoked' };
+    }
+
+    const member = await this.verifyMembership(organizationId, user.id);
     if (!member || member.role === 'viewer') {
       return { ok: false, error: 'Editor permissions required' };
     }
 
     const sanitizedLayers = sanitizeSvgCanvasLayers(body.layers);
-    client.to(`org:${body.organizationId}`).emit('canvas:patched', {
-      organizationId: body.organizationId,
-      imageId: body.imageId,
+    client.to(buildOrgRoom(organizationId)).emit('canvas:patched', {
+      organizationId,
+      imageId,
       updatedByUserId: user.id,
       layers: sanitizedLayers,
       timestamp: new Date().toISOString(),
     });
 
     return { ok: true, layerCount: sanitizedLayers.length };
+  }
+
+  private async isSessionRevoked(sessionId: string): Promise<boolean> {
+    if (!sessionId || this.redisService.client.status !== 'ready') {
+      return false;
+    }
+    const revoked = await this.redisService.client
+      .get(`revoked_sid:${sessionId}`)
+      .catch(() => null);
+    return Boolean(revoked);
   }
 
   private async verifyMembership(

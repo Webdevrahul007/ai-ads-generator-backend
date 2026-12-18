@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import type { JobsOptions } from 'bullmq';
 import type { QueueName } from './queue.constants';
 
@@ -56,13 +57,44 @@ export function normalizeBullPrefix(rawPrefix: string | undefined): string {
   return `${cleaned}:bull`;
 }
 
+export function scopeQueueIdempotencyKey(
+  organizationId: string | undefined | null,
+  idempotencyKey: string,
+): string {
+  const scope = organizationId?.trim() || 'platform';
+  return `${scope}:${idempotencyKey}`;
+}
+
 /**
- * BullMQ rejects custom jobIds containing ":". Replace unsafe characters deterministically.
+ * BullMQ rejects custom jobIds containing ":". Replace unsafe characters deterministically
+ * and scope by organizationId so tenants can never collide on shared idempotency keys.
  */
-export function buildBullJobId(queueName: string, idempotencyKey: string): string {
+export function buildBullJobId(
+  queueName: string,
+  idempotencyKey: string,
+  organizationId?: string,
+): string {
   const safeQueue = queueName.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const safeKey = idempotencyKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-  return `${safeQueue}__${safeKey}`;
+
+  if (!organizationId) {
+    const safeKey = idempotencyKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+    return `${safeQueue}__${safeKey}`;
+  }
+
+  const safeOrg = organizationId.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 36);
+  const safeKey = idempotencyKey.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const candidate = `${safeQueue}__${safeOrg}__${safeKey}`;
+  if (candidate.length <= 120) {
+    return candidate;
+  }
+
+  const prefix = `${safeQueue}__${safeOrg}__`;
+  const digest = createHash('sha256')
+    .update(`${safeQueue}:${organizationId}:${idempotencyKey}`)
+    .digest('hex')
+    .slice(0, 12);
+  const maxKeySlice = Math.max(4, 120 - prefix.length - digest.length - 1);
+  return `${prefix}${safeKey.slice(0, maxKeySlice)}_${digest}`;
 }
 
 export function shouldRouteToDeadLetter(

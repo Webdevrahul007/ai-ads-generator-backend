@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ProjectEntity } from '../../database/entities/identity.entities';
 import { LibraryItemEntity } from '../../database/entities/media-generation.entities';
 import {
   AdCampaignEntity,
@@ -13,7 +14,14 @@ import {
 import { SocialPublishingService } from './social-publishing.service';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([SocialAccountEntity, AdCampaignEntity, LibraryItemEntity])],
+  imports: [
+    TypeOrmModule.forFeature([
+      SocialAccountEntity,
+      AdCampaignEntity,
+      LibraryItemEntity,
+      ProjectEntity,
+    ]),
+  ],
   controllers: [
     WorkspaceSocialAccountsController,
     SocialOAuthCallbackController,

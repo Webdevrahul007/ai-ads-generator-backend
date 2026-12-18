@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { RequestContext } from '../context/request-context';
 import type { AppConfig } from '../../config/configuration';
 import { REQUEST_ID_HEADER, resolveRequestId } from '../middleware/request-id.middleware';
+import { LOG_REDACT_PATHS, redactUrlQuery } from '../security/log-redaction.util';
 
 @Module({
   imports: [
@@ -27,16 +28,18 @@ import { REQUEST_ID_HEADER, resolveRequestId } from '../middleware/request-id.mi
                 organizationId: ctx?.organizationId,
               };
             },
+            serializers: {
+              req: (req: IncomingMessage & { id?: unknown }) => ({
+                id: req.id,
+                method: req.method,
+                url: typeof req.url === 'string' ? redactUrlQuery(req.url) : req.url,
+                headers: req.headers,
+                remoteAddress: req.socket?.remoteAddress,
+                remotePort: req.socket?.remotePort,
+              }),
+            },
             redact: {
-              paths: [
-                'req.headers.authorization',
-                'req.headers.cookie',
-                'req.headers["x-api-key"]',
-                'req.body.password',
-                'req.body.newPassword',
-                'req.body.refreshToken',
-                'res.headers["set-cookie"]',
-              ],
+              paths: [...LOG_REDACT_PATHS],
               censor: '[REDACTED]',
             },
             customLogLevel: (_req: IncomingMessage, res: ServerResponse, err?: Error) => {

@@ -63,6 +63,7 @@ export class CompetitorController {
   }
 
   @OrgRoles('editor')
+  @RateLimit({ limit: 30, windowSec: 60, keyPrefix: 'competitors:ads:create' })
   @Post('ads')
   createAd(
     @Param('orgId') orgId: string,
@@ -104,6 +105,7 @@ export class CompetitorController {
   }
 
   @OrgRoles('editor')
+  @RateLimit({ limit: 15, windowSec: 60, keyPrefix: 'competitors:sync' })
   @Post(':competitorId/sync')
   syncCompetitor(
     @Param('orgId') orgId: string,

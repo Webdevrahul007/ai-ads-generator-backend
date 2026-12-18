@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { validateExternalUrl } from '../../common/security/ssrf.util';
 import { UgcJobEntity } from '../../database/entities/media-generation.entities';
 import { GenerationQuotaService } from '../media-generation/generation-quota.service';
 import { calculateGenerationCreditCost } from '../media-generation/studio-helpers.util';
@@ -29,6 +30,19 @@ export class UgcGenerationService {
     const durationLabel = dto.durationLabel ?? '15s';
     const voiceStyle = dto.voiceStyle ?? 'Natural US';
     const captionStyle = dto.captionStyle ?? 'Bold Pop';
+
+    if (dto.audioAssetId) {
+      await this.quotaService.assertWorkspaceForeignKeys(organizationId, {
+        assetId: dto.audioAssetId,
+      });
+    }
+
+    const safeAudioUrl = dto.audioUrl?.trim()
+      ? (await validateExternalUrl(dto.audioUrl.trim(), { httpsOnly: true })).toString()
+      : null;
+    const safeProductUrl = dto.productUrl?.trim()
+      ? (await validateExternalUrl(dto.productUrl.trim(), { httpsOnly: true })).toString()
+      : null;
 
     const creditsRequired = calculateGenerationCreditCost('ugc', { variantCount: 1 });
 
@@ -96,12 +110,12 @@ export class UgcGenerationService {
         actorId: dto.actorId.trim(),
         actorName: dto.actorName.trim(),
         scriptText: dto.scriptText.trim(),
-        audioUrl: dto.audioUrl ?? null,
+        audioUrl: safeAudioUrl,
         aspectRatio,
         durationLabel,
         voiceStyle,
         captionStyle,
-        productUrl: dto.productUrl ?? null,
+        productUrl: safeProductUrl,
         projectId: dto.projectId ?? null,
         brandKitId: dto.brandKitId ?? null,
       };

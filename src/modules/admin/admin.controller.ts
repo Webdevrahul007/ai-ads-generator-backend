@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { CurrentUser, Roles } from '../../common/auth/auth.decorators';
 import type { AuthenticatedUser } from '../../common/auth/auth.types';
+import { RateLimit } from '../../common/guards/rate-limit.guard';
 import type { ProviderCapability } from '../../database/entities/platform-admin.entities';
 import { SystemRolesGuard } from '../auth/guards/system-roles.guard';
 import { ProviderRouterService } from '../providers/provider-router.service';
@@ -24,8 +25,15 @@ export class AdminController {
   ) {}
 
   @Post('bootstrap')
+  @RateLimit({
+    limit: 5,
+    windowSec: 900,
+    keyPrefix: 'admin:bootstrap',
+    scope: 'global',
+    failClosed: true,
+  })
   bootstrapFirstAdmin(@CurrentUser() user: AuthenticatedUser, @Body() dto: BootstrapAdminDto) {
-    return this.adminService.bootstrapFirstAdmin(user.id, dto);
+    return this.adminService.bootstrapFirstAdmin(user.id, dto, user.sessionId);
   }
 
   @UseGuards(SystemRolesGuard)
@@ -44,6 +52,7 @@ export class AdminController {
 
   @UseGuards(SystemRolesGuard)
   @Roles('admin')
+  @RateLimit({ limit: 20, windowSec: 60, keyPrefix: 'admin:providers:circuit-reset' })
   @Post('providers/:slug/circuit-reset')
   resetProviderCircuit(@Param('slug') slug: string) {
     return this.providerRouter.resetCircuit(slug);
@@ -80,6 +89,7 @@ export class AdminController {
 
   @UseGuards(SystemRolesGuard)
   @Roles('admin')
+  @RateLimit({ limit: 20, windowSec: 60, keyPrefix: 'admin:queues:dlq:retry' })
   @Post('queues/dlq/:recordId/retry')
   replayDeadLetterRecord(@Param('recordId') recordId: string) {
     return this.queueManager.replayDeadLetterRecord(recordId);
@@ -130,6 +140,7 @@ export class AdminController {
 
   @UseGuards(SystemRolesGuard)
   @Roles('super_admin')
+  @RateLimit({ limit: 30, windowSec: 60, keyPrefix: 'admin:users:role' })
   @Patch('users/:userId/role')
   updateUserRole(
     @Param('userId') userId: string,

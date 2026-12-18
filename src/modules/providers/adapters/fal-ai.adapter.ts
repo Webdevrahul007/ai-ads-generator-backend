@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { assertSameProviderDomainUrl } from '../../../common/security/ssrf.util';
 import type { VariantStatus } from '../../../database/entities/media-generation.entities';
 import type {
   BaseProviderAdapter,
@@ -93,9 +94,15 @@ export class FalAiAdapter implements BaseProviderAdapter {
     const modelSettings = (ctx.settings['default_model'] ?? {}) as { model?: string };
     const model = modelSettings.model || 'fal-ai/kling-video/v2/master/text-to-video';
 
+    const isE2eSandbox =
+      process.env.NODE_ENV === 'test' && ctx.settings['__e2e_local_sandbox'] === true;
+
     const resolvedStatusUrl =
       statusUrl ||
       `${baseUrl}/${model.replace(/^\/+/, '')}/requests/${encodeURIComponent(externalTaskId)}/status`;
+    if (statusUrl && !isE2eSandbox) {
+      await assertSameProviderDomainUrl(statusUrl, baseUrl);
+    }
 
     const statusRes = await providerFetchJson<FalStatusResponse>(ctx, resolvedStatusUrl, {
       method: 'GET',
@@ -133,6 +140,9 @@ export class FalAiAdapter implements BaseProviderAdapter {
     const responseUrl =
       statusRes.response_url ||
       `${baseUrl}/${model.replace(/^\/+/, '')}/requests/${encodeURIComponent(externalTaskId)}`;
+    if (statusRes.response_url && !isE2eSandbox) {
+      await assertSameProviderDomainUrl(statusRes.response_url, baseUrl);
+    }
 
     const resultPayload = await providerFetchJson<FalVideoPayload>(ctx, responseUrl, {
       method: 'GET',

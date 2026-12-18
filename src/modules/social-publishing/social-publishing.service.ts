@@ -10,11 +10,13 @@ import { PinoLogger } from 'nestjs-pino';
 import { Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { decryptSecret, encryptSecret } from '../../common/security/crypto.util';
+import { safeFetch } from '../../common/security/ssrf.util';
 import type {
   AppConfig,
   AuthConfig,
   SocialOAuthConfig,
 } from '../../config/configuration';
+import { ProjectEntity } from '../../database/entities/identity.entities';
 import { LibraryItemEntity } from '../../database/entities/media-generation.entities';
 import {
   AdCampaignEntity,
@@ -74,6 +76,8 @@ export class SocialPublishingService {
     private readonly campaignRepo: Repository<AdCampaignEntity>,
     @InjectRepository(LibraryItemEntity)
     private readonly libraryRepo: Repository<LibraryItemEntity>,
+    @InjectRepository(ProjectEntity)
+    private readonly projectRepo: Repository<ProjectEntity>,
     private readonly realtimeBus: RealtimeBusService,
     private readonly logger: PinoLogger,
     configService: ConfigService,
@@ -185,7 +189,9 @@ export class SocialPublishingService {
     }
 
     const descriptor = this.getOAuthDescriptor(pending.platform);
-    const tokenUrl = params.tokenEndpointOverride || descriptor.tokenUrl;
+    const useTestOverride =
+      process.env.NODE_ENV === 'test' && Boolean(params.tokenEndpointOverride);
+    const tokenUrl = useTestOverride ? params.tokenEndpointOverride! : descriptor.tokenUrl;
     const redirectUri = this.getCallbackUrl();
 
     const bodyParams = new URLSearchParams();
@@ -202,19 +208,36 @@ export class SocialPublishingService {
       bodyParams.set('code_verifier', pending.codeVerifier);
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12_000);
-
     try {
-      const tokenRes = await fetch(tokenUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Accept: 'application/json',
-        },
-        body: bodyParams.toString(),
-        signal: controller.signal,
-      });
+      let tokenRes: Response;
+      if (useTestOverride) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12_000);
+        try {
+          tokenRes = await fetch(tokenUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Accept: 'application/json',
+            },
+            body: bodyParams.toString(),
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+      } else {
+        tokenRes = await safeFetch(tokenUrl, {
+          httpsOnly: true,
+          timeoutMs: 12_000,
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+          },
+          body: bodyParams.toString(),
+        });
+      }
 
       if (!tokenRes.ok) {
         return {
@@ -273,8 +296,6 @@ export class SocialPublishingService {
         platform: pending.platform,
         error: 'Unable to exchange OAuth authorization code.',
       };
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -347,7 +368,12 @@ export class SocialPublishingService {
     userId: string,
     dto: CreateAdCampaignDto,
   ): Promise<AdCampaignEntity> {
-    await this.assertReferencedResources(organizationId, dto.socialAccountId, dto.libraryItemId);
+    await this.assertReferencedResources(
+      organizationId,
+      dto.socialAccountId,
+      dto.libraryItemId,
+      dto.projectId,
+    );
 
     const entity = this.campaignRepo.create({
       organizationId,
@@ -554,7 +580,16 @@ export class SocialPublishingService {
     organizationId: string,
     socialAccountId?: string,
     libraryItemId?: string,
+    projectId?: string,
   ): Promise<void> {
+    if (projectId) {
+      const project = await this.projectRepo.findOne({
+        where: { id: projectId, organizationId },
+      });
+      if (!project) {
+        throw new ForbiddenException('Project does not belong to this workspace.');
+      }
+    }
     if (socialAccountId) {
       const account = await this.accountRepo.findOne({
         where: { id: socialAccountId, organizationId },

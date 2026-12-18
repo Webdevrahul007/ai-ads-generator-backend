@@ -5,6 +5,7 @@ import {
   computeNextRetryDate,
   normalizeBullPrefix,
   redactSensitivePayload,
+  scopeQueueIdempotencyKey,
   shouldRouteToDeadLetter,
 } from './queue-policy.util';
 
@@ -17,6 +18,24 @@ test('buildBullJobId removes colons and special characters', () => {
   const jobId = buildBullJobId('adcrex-image-generation', 'org:123:key/abc');
   assert.equal(jobId.includes(':'), false);
   assert.equal(jobId, 'adcrex-image-generation__org_123_key_abc');
+});
+
+test('scopeQueueIdempotencyKey and buildBullJobId isolate identical keys across organizations and cap at 120 chars', () => {
+  assert.equal(scopeQueueIdempotencyKey('org-a', 'shared-key'), 'org-a:shared-key');
+  assert.equal(scopeQueueIdempotencyKey(undefined, 'shared-key'), 'platform:shared-key');
+
+  const idA = buildBullJobId('adcrex-image-generation', 'shared-key', 'org-a');
+  const idB = buildBullJobId('adcrex-image-generation', 'shared-key', 'org-b');
+  assert.notEqual(idA, idB);
+  assert.equal(idA, 'adcrex-image-generation__org-a__shared-key');
+  assert.equal(idB, 'adcrex-image-generation__org-b__shared-key');
+
+  const veryLongKey = 'k'.repeat(200);
+  const boundedA = buildBullJobId('adcrex-shotstack-render', veryLongKey, '11111111-1111-4111-9111-111111111111');
+  const boundedB = buildBullJobId('adcrex-shotstack-render', veryLongKey, '22222222-2222-4222-9222-222222222222');
+  assert.ok(boundedA.length <= 120);
+  assert.ok(boundedB.length <= 120);
+  assert.notEqual(boundedA, boundedB);
 });
 
 test('shouldRouteToDeadLetter triggers at max attempts or on unrecoverable errors', () => {

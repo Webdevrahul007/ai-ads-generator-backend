@@ -7,6 +7,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { hashPassword, verifyPassword } from '../../common/security/crypto.util';
+import { validateExternalUrl } from '../../common/security/ssrf.util';
 import {
   type OAuthProvider,
   UserEntity,
@@ -40,7 +41,11 @@ export class UsersService {
     if (dto.jobRole !== undefined) user.jobRole = dto.jobRole.trim() || null;
     if (dto.defaultLanguage !== undefined) user.defaultLanguage = dto.defaultLanguage.trim();
     if (dto.timezone !== undefined) user.timezone = dto.timezone.trim();
-    if (dto.avatarUrl !== undefined) user.avatarUrl = dto.avatarUrl.trim() || null;
+    if (dto.avatarUrl !== undefined) {
+      user.avatarUrl = dto.avatarUrl.trim()
+        ? (await validateExternalUrl(dto.avatarUrl.trim(), { httpsOnly: true })).toString()
+        : null;
+    }
     user.updatedBy = userId;
 
     await this.userRepo.save(user);

@@ -41,10 +41,15 @@ export class RealtimeBusService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit(): Promise<void> {
-    this.redisService.subClient.on('pmessage', (_pattern: string, _channel: string, message: string) => {
+    this.redisService.subClient.on('pmessage', (_pattern: string, channel: string, message: string) => {
       try {
         const parsed = JSON.parse(message) as RealtimeJobEvent;
-        if (parsed && parsed.organizationId) {
+        if (
+          parsed &&
+          typeof parsed.organizationId === 'string' &&
+          parsed.organizationId.trim() &&
+          channel.endsWith(`:${parsed.organizationId}`)
+        ) {
           this.events$.next(parsed);
         }
       } catch {

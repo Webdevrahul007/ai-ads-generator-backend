@@ -56,7 +56,7 @@ export class OrchestrateFourVariantsDto {
   actorName?: string;
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   sourceMediaUrl?: string;
 
@@ -87,7 +87,7 @@ export class SubmitShotstackRenderDto {
   timelineJson?: Record<string, unknown>;
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   sourceMediaUrl?: string;
 
@@ -191,12 +191,12 @@ export class CreateLibraryItemDto {
   durationLabel?: string;
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   thumbnailUrl?: string;
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   mediaUrl?: string;
 

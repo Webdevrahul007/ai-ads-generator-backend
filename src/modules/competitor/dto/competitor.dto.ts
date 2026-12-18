@@ -4,6 +4,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUrl,
   IsUUID,
   Max,
   MaxLength,
@@ -36,7 +37,7 @@ export class CreateCompetitorDto {
   badgeTone?: CompetitorBadgeTone;
 
   @IsOptional()
-  @IsString()
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   thumbnailUrl?: string;
 
@@ -80,7 +81,7 @@ export class CreateCompetitorAdDto {
   hook!: string;
 
   @IsOptional()
-  @IsString()
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   thumbnailUrl?: string;
 

@@ -224,6 +224,8 @@ export class StripeClientService {
     stripeSubscriptionId: string;
     newPriceId: string;
     prorate: boolean;
+    prorationBehavior?: 'always_invoice' | 'create_prorations' | 'none';
+    paymentBehavior?: 'error_if_incomplete' | 'pending_if_incomplete' | 'allow_incomplete';
     metadata: Record<string, string>;
   }) {
     const stripe = this.getSdk();
@@ -233,9 +235,13 @@ export class StripeClientService {
       throw new ServiceUnavailableException('Stripe subscription has no billable item.');
     }
 
+    const prorationBehavior =
+      params.prorationBehavior ?? (params.prorate ? 'always_invoice' : 'none');
+
     return stripe.subscriptions.update(params.stripeSubscriptionId, {
       items: [{ id: currentItemId, price: params.newPriceId }],
-      proration_behavior: params.prorate ? 'create_prorations' : 'none',
+      proration_behavior: prorationBehavior,
+      payment_behavior: params.paymentBehavior ?? 'error_if_incomplete',
       metadata: params.metadata,
     });
   }

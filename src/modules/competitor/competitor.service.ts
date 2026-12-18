@@ -78,7 +78,7 @@ export class CompetitorService {
     let resolvedThumbnail = dto.thumbnailUrl?.trim() || null;
 
     if (resolvedThumbnail) {
-      const safeThumb = await validateExternalUrl(resolvedThumbnail, { skipDnsLookup: true });
+      const safeThumb = await validateExternalUrl(resolvedThumbnail, { httpsOnly: true });
       resolvedThumbnail = safeThumb.toString();
     }
 
@@ -86,7 +86,7 @@ export class CompetitorService {
       const candidate = /^https?:\/\//i.test(dto.domain.trim())
         ? dto.domain.trim()
         : `https://${dto.domain.trim()}`;
-      const safeDomainUrl = await validateExternalUrl(candidate, { skipDnsLookup: true });
+      const safeDomainUrl = await validateExternalUrl(candidate, { httpsOnly: true });
       normalizedDomain = safeDomainUrl.hostname;
 
       if (dto.fetchMetadata) {
@@ -194,7 +194,7 @@ export class CompetitorService {
 
     let safeThumb: string | null = null;
     if (dto.thumbnailUrl?.trim()) {
-      const parsed = await validateExternalUrl(dto.thumbnailUrl.trim(), { skipDnsLookup: true });
+      const parsed = await validateExternalUrl(dto.thumbnailUrl.trim(), { httpsOnly: true });
       safeThumb = parsed.toString();
     }
 
@@ -302,6 +302,7 @@ export class CompetitorService {
   private async probeWebsiteMetadata(url: string): Promise<{ ogImage: string | null }> {
     try {
       const response = await safeFetch(url, {
+        httpsOnly: true,
         timeoutMs: 6000,
         headers: { 'User-Agent': 'AdCrexBot/1.0 (+https://adcrex.io)' },
       });
@@ -313,7 +314,8 @@ export class CompetitorService {
         html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ??
         html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i);
       if (match?.[1]) {
-        const verified = await validateExternalUrl(match[1], { skipDnsLookup: true }).catch(
+        const resolvedOg = new URL(match[1], url).toString();
+        const verified = await validateExternalUrl(resolvedOg, { httpsOnly: true }).catch(
           () => null,
         );
         if (verified) {

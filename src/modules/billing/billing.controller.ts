@@ -13,6 +13,7 @@ import {
 import type { Response } from 'express';
 import { CurrentUser, OrgRoles, Public, Roles } from '../../common/auth/auth.decorators';
 import type { AuthenticatedUser } from '../../common/auth/auth.types';
+import { RateLimit } from '../../common/guards/rate-limit.guard';
 import { OrgAccessGuard } from '../auth/guards/org-access.guard';
 import { SystemRolesGuard } from '../auth/guards/system-roles.guard';
 import { BillingService } from './billing.service';
@@ -31,6 +32,7 @@ export class PublicBillingCatalogController {
   constructor(private readonly billingService: BillingService) {}
 
   @Public()
+  @RateLimit({ limit: 60, windowSec: 60, keyPrefix: 'billing:plans', scope: 'ip' })
   @Get('plans')
   getPricingCatalog() {
     return this.billingService.getPricingCatalog();
@@ -49,6 +51,7 @@ export class BillingController {
   }
 
   @OrgRoles('admin')
+  @RateLimit({ limit: 20, windowSec: 60, keyPrefix: 'billing:checkout:subscription' })
   @Post('checkout/subscription')
   createSubscriptionCheckout(
     @Param('orgId') orgId: string,
@@ -59,6 +62,7 @@ export class BillingController {
   }
 
   @OrgRoles('admin')
+  @RateLimit({ limit: 20, windowSec: 60, keyPrefix: 'billing:checkout:topup' })
   @Post('checkout/topup')
   createTopupCheckout(
     @Param('orgId') orgId: string,
@@ -69,6 +73,7 @@ export class BillingController {
   }
 
   @OrgRoles('admin')
+  @RateLimit({ limit: 20, windowSec: 60, keyPrefix: 'billing:portal' })
   @Post('portal')
   createPortalSession(
     @Param('orgId') orgId: string,
@@ -85,6 +90,7 @@ export class BillingController {
   }
 
   @OrgRoles('admin')
+  @RateLimit({ limit: 15, windowSec: 60, keyPrefix: 'billing:plan:change' })
   @Post('subscription/change-plan')
   changePlan(
     @Param('orgId') orgId: string,
@@ -95,12 +101,14 @@ export class BillingController {
   }
 
   @OrgRoles('admin')
+  @RateLimit({ limit: 10, windowSec: 60, keyPrefix: 'billing:subscription:cancel' })
   @Post('subscription/cancel')
   cancelSubscription(@Param('orgId') orgId: string, @CurrentUser() user: AuthenticatedUser) {
     return this.billingService.cancelSubscription(orgId, user.id);
   }
 
   @OrgRoles('admin')
+  @RateLimit({ limit: 10, windowSec: 60, keyPrefix: 'billing:subscription:resume' })
   @Post('subscription/resume')
   resumeSubscription(@Param('orgId') orgId: string, @CurrentUser() user: AuthenticatedUser) {
     return this.billingService.resumeSubscription(orgId, user.id);
@@ -117,6 +125,7 @@ export class BillingController {
   }
 
   @OrgRoles('admin')
+  @RateLimit({ limit: 15, windowSec: 60, keyPrefix: 'billing:payg:sync' })
   @Post('payg/sync')
   syncPaygMeter(@Param('orgId') orgId: string, @CurrentUser() user: AuthenticatedUser) {
     return this.billingService.triggerPaygMeterSync(orgId, user.id);
@@ -145,6 +154,7 @@ export class BillingController {
   }
 
   @OrgRoles('viewer')
+  @RateLimit({ limit: 30, windowSec: 60, keyPrefix: 'billing:invoice:pdf' })
   @Get('payments/:paymentId/invoice.pdf')
   async downloadInvoicePdf(
     @Param('orgId') orgId: string,

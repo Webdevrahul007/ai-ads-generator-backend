@@ -2,6 +2,7 @@ import {
   IsBoolean,
   IsEnum,
   IsInt,
+  IsNotEmpty,
   IsObject,
   IsOptional,
   IsString,
@@ -17,10 +18,10 @@ import type {
 } from '../../../database/entities/platform-admin.entities';
 
 export class BootstrapAdminDto {
-  @IsOptional()
   @IsString()
+  @IsNotEmpty()
   @MaxLength(256)
-  bootstrapSecret?: string;
+  bootstrapSecret: string;
 }
 
 export class UpdateProviderDto {
@@ -39,7 +40,7 @@ export class UpdateProviderDto {
   healthStatus?: ProviderHealthStatus;
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true, require_tld: false })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(512)
   baseUrl?: string;
 

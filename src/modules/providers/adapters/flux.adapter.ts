@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { assertSameProviderDomainUrl } from '../../../common/security/ssrf.util';
 import type {
   BaseProviderAdapter,
   GeneratedImageArtifact,
@@ -66,7 +67,15 @@ export class FluxAdapter implements BaseProviderAdapter {
       });
 
       lastTaskId = submitRes.id;
-      const pollUrl = submitRes.polling_url || `${baseUrl}/get_result?id=${encodeURIComponent(submitRes.id)}`;
+      let pollUrl = `${baseUrl}/get_result?id=${encodeURIComponent(submitRes.id)}`;
+      if (submitRes.polling_url) {
+        const isE2eSandbox =
+          process.env.NODE_ENV === 'test' && ctx.settings['__e2e_local_sandbox'] === true;
+        if (!isE2eSandbox) {
+          await assertSameProviderDomainUrl(submitRes.polling_url, baseUrl);
+        }
+        pollUrl = submitRes.polling_url;
+      }
 
       const result = await this.pollUntilReady(ctx, apiKey, pollUrl);
       if (result.result?.sample) {

@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { validateExternalUrl } from '../../common/security/ssrf.util';
 import { BrandKitEntity, ProductEntity } from '../../database/entities/brand-commerce.entities';
 import {
   AssetEntity,
@@ -18,7 +19,11 @@ import {
   type VideoJobPayload,
 } from '../queues/queue.constants';
 import { RealtimeBusService } from '../realtime/realtime-bus.service';
-import { StorageService } from '../storage/storage.service';
+import {
+  buildSafeContentDisposition,
+  sanitizeFilename,
+  StorageService,
+} from '../storage/storage.service';
 import type {
   OrchestrateFourVariantsDto,
   PresignAssetUploadDto,
@@ -64,9 +69,19 @@ export class MediaGenerationService {
     const brandKit = dto.brandKitId
       ? await this.brandKitRepo.findOne({ where: { id: dto.brandKitId, organizationId } })
       : null;
+    if (dto.brandKitId && !brandKit) {
+      throw new NotFoundException('Brand kit not found in this workspace.');
+    }
     const product = dto.productId
       ? await this.productRepo.findOne({ where: { id: dto.productId, organizationId } })
       : null;
+    if (dto.productId && !product) {
+      throw new NotFoundException('Product not found in this workspace.');
+    }
+
+    const safeSourceMediaUrl = dto.sourceMediaUrl?.trim()
+      ? (await validateExternalUrl(dto.sourceMediaUrl.trim(), { httpsOnly: true })).toString()
+      : undefined;
 
     const aspectRatio = dto.aspectRatio ?? '9:16';
     const specs = buildFourVariantSpecs({
@@ -128,6 +143,10 @@ export class MediaGenerationService {
 
     const savedVariants: GenerationVariantEntity[] = [];
     for (const spec of specs) {
+      if (await this.queueManager.isGenerationJobCancelled?.(reserved.job.id, organizationId)) {
+        break;
+      }
+
       const variant = await this.variantRepo.save(
         this.variantRepo.create({
           generationJobId: reserved.job.id,
@@ -161,7 +180,7 @@ export class MediaGenerationService {
         actorId: dto.actorId ?? 'default-creator',
         actorName: dto.actorName ?? 'Studio Creator',
         sourceMediaUrl:
-          dto.sourceMediaUrl ??
+          safeSourceMediaUrl ??
           product?.imageUrl ??
           brandKit?.logoUrl ??
           'https://cdn.adcrex.io/assets/sample-product.mp4',
@@ -172,15 +191,17 @@ export class MediaGenerationService {
       });
     }
 
-    await this.realtimeBus.publish({
-      event: 'job.progress',
-      organizationId,
-      generationJobId: reserved.job.id,
-      status: 'queued',
-      progressPct: 0,
-      currentStage: 'orchestrated_4_variants',
-      providerSlug: reserved.resolvedProviderSlug,
-    });
+    if (!(await this.queueManager.isGenerationJobCancelled?.(reserved.job.id, organizationId))) {
+      await this.realtimeBus.publish({
+        event: 'job.progress',
+        organizationId,
+        generationJobId: reserved.job.id,
+        status: 'queued',
+        progressPct: 0,
+        currentStage: 'orchestrated_4_variants',
+        providerSlug: reserved.resolvedProviderSlug,
+      });
+    }
 
     return {
       job: reserved.job,
@@ -205,9 +226,20 @@ export class MediaGenerationService {
       );
     }
 
+    const safeSourceMediaUrl = dto.sourceMediaUrl?.trim()
+      ? (await validateExternalUrl(dto.sourceMediaUrl.trim(), { httpsOnly: true })).toString()
+      : undefined;
+
+    if (dto.timelineJson) {
+      await this.validateTimelineExternalUrls(dto.timelineJson);
+    }
+
     const brandKit = dto.brandKitId
       ? await this.brandKitRepo.findOne({ where: { id: dto.brandKitId, organizationId } })
       : null;
+    if (dto.brandKitId && !brandKit) {
+      throw new NotFoundException('Brand kit not found in this workspace.');
+    }
 
     const creditsRequired = calculateGenerationCreditCost('render', { variantCount });
     const reserved = await this.quotaService.reserveAndCreateJob({
@@ -239,10 +271,13 @@ export class MediaGenerationService {
 
     const renders: RenderEntity[] = [];
     for (let idx = 0; idx < variantCount; idx += 1) {
+      if (await this.queueManager.isGenerationJobCancelled?.(reserved.job.id, organizationId)) {
+        break;
+      }
       const timeline =
         dto.timelineJson ??
         buildDefaultShotstackTimeline({
-          sourceMediaUrl: dto.sourceMediaUrl!,
+          sourceMediaUrl: safeSourceMediaUrl!,
           headline:
             variantCount > 1
               ? `${dto.headline || 'Featured Drop'} — Variant ${idx + 1}`
@@ -328,25 +363,14 @@ export class MediaGenerationService {
   }
 
   async cancelGenerationJob(organizationId: string, jobId: string, actorUserId: string) {
-    const job = await this.jobRepo.findOne({ where: { id: jobId, organizationId } });
-    if (!job) throw new NotFoundException('Generation job not found.');
-
-    if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') {
-      throw new BadRequestException(`Cannot cancel job in "${job.status}" status.`);
-    }
-
-    job.status = 'cancelled';
-    job.currentStage = 'cancelled';
-    job.completedAt = new Date();
-    job.updatedBy = actorUserId;
-    await this.jobRepo.save(job);
-
-    await this.quotaService.refundReservedCredits(
+    const { job } = await this.quotaService.cancelJobAndRefundAtomic(
       organizationId,
-      job.id,
+      jobId,
       actorUserId,
       'Job cancelled before completion',
     );
+
+    await this.queueManager.cancelGenerationQueueJobs?.(job.id, organizationId);
 
     await this.realtimeBus.publish({
       event: 'job.progress',
@@ -368,11 +392,18 @@ export class MediaGenerationService {
     userId: string,
     dto: PresignAssetUploadDto,
   ) {
+    if (dto.projectId) {
+      await this.quotaService.assertWorkspaceForeignKeys(organizationId, {
+        projectId: dto.projectId,
+      });
+    }
+
+    const normalizedMime = dto.mimeType.trim().toLowerCase();
     const presigned = await this.storageService.getPresignedUploadUrl({
       organizationId,
       assetType: dto.assetType,
       filename: dto.filename,
-      mimeType: dto.mimeType,
+      mimeType: normalizedMime,
       byteSize: dto.byteSize,
     });
 
@@ -387,9 +418,16 @@ export class MediaGenerationService {
         storageProvider: summary.provider,
         bucket: presigned.bucket,
         objectKey: presigned.objectKey,
-        publicUrl: presigned.publicUrl,
-        mimeType: dto.mimeType.trim().toLowerCase(),
+        publicUrl: null,
+        mimeType: normalizedMime,
         byteSize: String(dto.byteSize),
+        sha256: null,
+        metadataJson: {
+          uploadStatus: 'pending',
+          originalFilename: sanitizeFilename(dto.filename),
+          declaredByteSize: dto.byteSize,
+          declaredMimeType: normalizedMime,
+        },
         createdBy: userId,
         updatedBy: userId,
       }),
@@ -399,6 +437,93 @@ export class MediaGenerationService {
       asset,
       uploadUrl: presigned.uploadUrl,
       expiresInSec: presigned.expiresInSec,
+      requiresConfirmation: true,
+    };
+  }
+
+  async confirmAssetUpload(organizationId: string, assetId: string, userId: string) {
+    const asset = await this.assetRepo.findOne({ where: { id: assetId, organizationId } });
+    if (!asset) {
+      throw new NotFoundException('Asset not found.');
+    }
+
+    if (asset.source !== 'upload' || asset.metadataJson?.uploadStatus === 'verified') {
+      return { asset, verified: true };
+    }
+
+    const declaredByteSize =
+      typeof asset.metadataJson?.declaredByteSize === 'number'
+        ? asset.metadataJson.declaredByteSize
+        : Number(asset.byteSize) || undefined;
+    const filename =
+      typeof asset.metadataJson?.originalFilename === 'string'
+        ? asset.metadataJson.originalFilename
+        : undefined;
+
+    try {
+      const verified = await this.storageService.confirmPresignedUpload({
+        organizationId,
+        objectKey: asset.objectKey,
+        expectedMimeType: asset.mimeType,
+        expectedByteSize: declaredByteSize,
+        filename,
+      });
+
+      asset.sha256 = verified.sha256;
+      asset.byteSize = String(verified.byteSize);
+      asset.publicUrl = verified.publicUrl;
+      asset.updatedBy = userId;
+      asset.metadataJson = {
+        ...(asset.metadataJson ?? {}),
+        uploadStatus: 'verified',
+        verifiedAt: new Date().toISOString(),
+      };
+
+      const saved = await this.assetRepo.save(asset);
+      return { asset: saved, verified: true };
+    } catch (err) {
+      if (err instanceof BadRequestException) {
+        asset.metadataJson = {
+          ...(asset.metadataJson ?? {}),
+          uploadStatus: 'rejected',
+          rejectedReason: err.message,
+        };
+        asset.publicUrl = null;
+        await this.assetRepo.softRemove(asset).catch(() => undefined);
+      }
+      throw err;
+    }
+  }
+
+  async getAssetDownloadUrl(organizationId: string, assetId: string) {
+    const asset = await this.assetRepo.findOne({ where: { id: assetId, organizationId } });
+    if (!asset) {
+      throw new NotFoundException('Asset not found.');
+    }
+    if (asset.source === 'upload' && asset.metadataJson?.uploadStatus !== 'verified') {
+      throw new BadRequestException('Uploaded asset must be confirmed and verified before serving.');
+    }
+
+    const filename =
+      typeof asset.metadataJson?.originalFilename === 'string'
+        ? asset.metadataJson.originalFilename
+        : undefined;
+
+    const downloadUrl = await this.storageService.getPresignedDownloadUrl(
+      asset.objectKey,
+      undefined,
+      {
+        mimeType: asset.mimeType,
+        filename,
+        organizationId,
+      },
+    );
+
+    return {
+      assetId: asset.id,
+      mimeType: asset.mimeType,
+      disposition: buildSafeContentDisposition(asset.mimeType, filename ?? asset.objectKey),
+      downloadUrl,
     };
   }
 
@@ -416,7 +541,7 @@ export class MediaGenerationService {
     const asset = await this.assetRepo.findOne({ where: { id: assetId, organizationId } });
     if (!asset) throw new NotFoundException('Asset not found.');
     await this.assetRepo.softRemove(asset);
-    await this.storageService.deleteObject(asset.objectKey).catch(() => undefined);
+    await this.storageService.deleteObject(asset.objectKey, organizationId).catch(() => undefined);
     return { success: true };
   }
 
@@ -612,5 +737,28 @@ export class MediaGenerationService {
         idempotencyKey: variantKey,
       },
     );
+  }
+
+  private async validateTimelineExternalUrls(node: unknown, depth = 0): Promise<void> {
+    if (depth > 8 || node == null || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        await this.validateTimelineExternalUrls(item, depth + 1);
+      }
+      return;
+    }
+
+    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+      if (typeof value === 'string') {
+        const lower = key.toLowerCase();
+        if (lower === 'src' || lower === 'url' || lower.endsWith('url')) {
+          if (value.trim()) {
+            await validateExternalUrl(value.trim(), { httpsOnly: true });
+          }
+        }
+      } else if (typeof value === 'object' && value !== null) {
+        await this.validateTimelineExternalUrls(value, depth + 1);
+      }
+    }
   }
 }

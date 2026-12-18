@@ -1,21 +1,46 @@
-import { Controller, type MessageEvent, Param, Query, Sse, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  type MessageEvent,
+  NotFoundException,
+  Param,
+  Query,
+  Sse,
+  UseGuards,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
 import { interval, map, merge, Observable } from 'rxjs';
+import { Repository } from 'typeorm';
 import { OrgRoles } from '../../common/auth/auth.decorators';
+import { GenerationJobEntity } from '../../database/entities/media-generation.entities';
 import { OrgAccessGuard } from '../auth/guards/org-access.guard';
 import { RealtimeBusService } from './realtime-bus.service';
 
 @Controller({ path: 'workspaces/:orgId/events', version: '1' })
 @UseGuards(OrgAccessGuard)
 export class RealtimeController {
-  constructor(private readonly realtimeBus: RealtimeBusService) {}
+  constructor(
+    private readonly realtimeBus: RealtimeBusService,
+    @InjectRepository(GenerationJobEntity)
+    private readonly jobRepo: Repository<GenerationJobEntity>,
+  ) {}
 
   @OrgRoles('viewer')
   @Sse('stream')
-  streamWorkspaceEvents(
+  async streamWorkspaceEvents(
     @Param('orgId') orgId: string,
     @Query('jobId') jobId?: string,
-  ): Observable<MessageEvent> {
-    const jobEvents$ = this.realtimeBus.observeOrganization(orgId, jobId).pipe(
+  ): Promise<Observable<MessageEvent>> {
+    const normalizedJobId = jobId?.trim() || undefined;
+    if (normalizedJobId) {
+      const job = await this.jobRepo.findOne({
+        where: { id: normalizedJobId, organizationId: orgId },
+      });
+      if (!job) {
+        throw new NotFoundException('Generation job not found in this workspace.');
+      }
+    }
+
+    const jobEvents$ = this.realtimeBus.observeOrganization(orgId, normalizedJobId).pipe(
       map((evt) => ({
         type: evt.event,
         data: evt,

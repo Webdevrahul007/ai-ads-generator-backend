@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { validateExternalUrl } from '../../common/security/ssrf.util';
 import {
   GeneratedImageEntity,
   LibraryItemEntity,
@@ -43,6 +44,10 @@ export class ImageGenerationService {
       count,
     });
 
+    const safeReferenceImageUrl = dto.referenceImageUrl?.trim()
+      ? (await validateExternalUrl(dto.referenceImageUrl.trim(), { httpsOnly: true })).toString()
+      : null;
+
     const reserved = await this.quotaService.reserveAndCreateJob({
       organizationId,
       userId,
@@ -80,7 +85,7 @@ export class ImageGenerationService {
         width,
         height,
         count,
-        referenceImageUrl: dto.referenceImageUrl ?? null,
+        referenceImageUrl: safeReferenceImageUrl,
         negativePrompt: dto.negativePrompt ?? null,
         projectId: dto.projectId ?? null,
         brandKitId: dto.brandKitId ?? null,

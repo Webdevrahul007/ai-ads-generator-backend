@@ -1,15 +1,17 @@
-import { Controller, Get, HttpStatus, Res, VERSION_NEUTRAL } from '@nestjs/common';
+import { Controller, Get, HttpStatus, Logger, Res, VERSION_NEUTRAL } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { Response } from 'express';
 import { DataSource } from 'typeorm';
 import { Public } from '../../common/auth/auth.decorators';
 import { RequestContext } from '../../common/context/request-context';
+import { RateLimit } from '../../common/guards/rate-limit.guard';
 import { RedisService } from '../redis/redis.service';
 import { StorageService } from '../storage/storage.service';
 
 @Controller({ version: VERSION_NEUTRAL })
 export class RootStatusController {
   @Public()
+  @RateLimit({ limit: 60, windowSec: 60, keyPrefix: 'health:root', scope: 'ip' })
   @Get()
   getRoot() {
     return {
@@ -25,6 +27,8 @@ export class RootStatusController {
 
 @Controller({ path: 'health', version: '1' })
 export class HealthController {
+  private readonly logger = new Logger(HealthController.name);
+
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly redisService: RedisService,
@@ -32,33 +36,32 @@ export class HealthController {
   ) {}
 
   @Public()
+  @RateLimit({ limit: 60, windowSec: 60, keyPrefix: 'health:check', scope: 'ip' })
   @Get()
   async check(@Res() res: Response): Promise<void> {
-    const mysqlCheck = await this.checkMysql();
+    const mysqlOk = await this.checkMysql();
     const redisCheck = await this.redisService.ping();
     const storage = this.storageService.getStorageSummary();
 
-    const allHealthy = mysqlCheck.ok && redisCheck.ok;
+    const allHealthy = mysqlOk && redisCheck.ok;
     const statusCode = allHealthy ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE;
 
     res.status(statusCode).json({
       status: allHealthy ? 'ok' : 'degraded',
       requestId: RequestContext.getRequestId() ?? 'unknown',
-      uptimeSec: Math.round(process.uptime()),
       timestamp: new Date().toISOString(),
       services: {
-        mysql: mysqlCheck,
-        redis: redisCheck,
+        mysql: { ok: mysqlOk },
+        redis: { ok: redisCheck.ok },
         storage: {
           ok: true,
-          ...storage,
+          provider: storage.provider,
         },
       },
     });
   }
 
-  private async checkMysql(): Promise<{ ok: boolean; latencyMs?: number; error?: string }> {
-    const start = Date.now();
+  private async checkMysql(): Promise<boolean> {
     try {
       await Promise.race([
         (async () => {
@@ -71,12 +74,12 @@ export class HealthController {
           setTimeout(() => reject(new Error('MySQL connection timeout')), 1500),
         ),
       ]);
-      return { ok: true, latencyMs: Date.now() - start };
+      return true;
     } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : 'MySQL health check failed',
-      };
+      this.logger.warn(
+        `MySQL health check failed: ${err instanceof Error ? err.message : 'unknown error'}`,
+      );
+      return false;
     }
   }
 }

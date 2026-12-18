@@ -319,7 +319,22 @@ export class BillingService {
     ]);
 
     if (!targetPlan) throw new NotFoundException(`Target plan "${dto.planSlug}" not found.`);
-    if (!subscription || !subscription.plan) {
+    if (!subscription) {
+      throw new NotFoundException('No active workspace subscription found to preview.');
+    }
+    if (
+      !subscription.stripeSubscriptionId ||
+      (subscription.status !== 'active' && subscription.status !== 'trialing')
+    ) {
+      throw new BadRequestException(
+        'An active paid Stripe subscription is required before previewing a plan change.',
+      );
+    }
+
+    const currentPlan =
+      subscription.plan ??
+      (await this.planRepo.findOne({ where: { id: subscription.planId } }));
+    if (!currentPlan) {
       throw new NotFoundException('No active workspace subscription found to preview.');
     }
 
@@ -333,10 +348,10 @@ export class BillingService {
       );
 
     const localEstimate = calculatePlanUpgradeProration({
-      currentPlanMonthlyCents: subscription.plan.monthlyPriceCents,
-      currentPlanAnnualCents: subscription.plan.annualPriceCents,
+      currentPlanMonthlyCents: currentPlan.monthlyPriceCents,
+      currentPlanAnnualCents: currentPlan.annualPriceCents,
       currentBillingCycle: subscription.billingCycle,
-      currentMonthlyCredits: subscription.plan.monthlyCredits,
+      currentMonthlyCredits: currentPlan.monthlyCredits,
       targetPlanMonthlyCents: targetPlan.monthlyPriceCents,
       targetPlanAnnualCents: targetPlan.annualPriceCents,
       targetBillingCycle: dto.billingCycle,
@@ -370,8 +385,8 @@ export class BillingService {
 
     return {
       currentPlan: {
-        slug: subscription.plan.slug,
-        name: subscription.plan.name,
+        slug: currentPlan.slug,
+        name: currentPlan.name,
         billingCycle: subscription.billingCycle,
       },
       targetPlan: {
@@ -391,12 +406,28 @@ export class BillingService {
     ]);
 
     if (!targetPlan) throw new NotFoundException(`Target plan "${dto.planSlug}" not found.`);
-    if (!subscription || !subscription.plan) {
+    if (!subscription) {
       throw new NotFoundException('No workspace subscription found.');
     }
 
     if (
-      subscription.plan.slug === targetPlan.slug &&
+      !subscription.stripeSubscriptionId ||
+      (subscription.status !== 'active' && subscription.status !== 'trialing')
+    ) {
+      throw new BadRequestException(
+        'An active paid Stripe subscription is required before changing plans. Complete checkout first.',
+      );
+    }
+
+    const currentPlan =
+      subscription.plan ??
+      (await this.planRepo.findOne({ where: { id: subscription.planId } }));
+    if (!currentPlan) {
+      throw new NotFoundException('No workspace subscription found.');
+    }
+
+    if (
+      currentPlan.slug === targetPlan.slug &&
       subscription.billingCycle === dto.billingCycle
     ) {
       throw new BadRequestException('Workspace is already on this plan and billing cycle.');
@@ -413,10 +444,10 @@ export class BillingService {
       );
 
     const calc = calculatePlanUpgradeProration({
-      currentPlanMonthlyCents: subscription.plan.monthlyPriceCents,
-      currentPlanAnnualCents: subscription.plan.annualPriceCents,
+      currentPlanMonthlyCents: currentPlan.monthlyPriceCents,
+      currentPlanAnnualCents: currentPlan.annualPriceCents,
       currentBillingCycle: subscription.billingCycle,
-      currentMonthlyCredits: subscription.plan.monthlyCredits,
+      currentMonthlyCredits: currentPlan.monthlyCredits,
       targetPlanMonthlyCents: targetPlan.monthlyPriceCents,
       targetPlanAnnualCents: targetPlan.annualPriceCents,
       targetBillingCycle: dto.billingCycle,
@@ -426,67 +457,75 @@ export class BillingService {
       now,
     });
 
-    const targetPriceId = this.stripeClient.resolveStripePriceId(targetPlan, dto.billingCycle);
-    if (subscription.stripeSubscriptionId) {
-      if (!this.stripeClient.isConfigured() || !targetPriceId) {
-        throw new BadRequestException(
-          'Stripe Price ID for the target plan is not configured; cannot switch active Stripe subscription.',
-        );
-      }
+    const isUpgradeOrCreditIncrease =
+      calc.isUpgrade || targetPlan.monthlyCredits > currentPlan.monthlyCredits;
 
-      await this.stripeClient.switchSubscriptionPrice({
-        stripeSubscriptionId: subscription.stripeSubscriptionId,
-        newPriceId: targetPriceId,
-        prorate,
-        metadata: {
-          organizationId,
-          planId: targetPlan.id,
-          planSlug: targetPlan.slug,
-          billingCycle: dto.billingCycle,
-        },
-      });
+    if (isUpgradeOrCreditIncrease && dto.prorate === false) {
+      throw new BadRequestException(
+        'Plan upgrades require immediate proration invoicing and cannot disable proration.',
+      );
     }
 
-    subscription.planId = targetPlan.id;
-    subscription.billingCycle = dto.billingCycle;
-    subscription.cancelAtPeriodEnd = false;
-    subscription.autoRenew = true;
-    subscription.updatedBy = userId;
-    await this.subRepo.save(subscription);
+    const targetPriceId = this.stripeClient.resolveStripePriceId(targetPlan, dto.billingCycle);
+    if (!this.stripeClient.isConfigured() || !targetPriceId) {
+      throw new BadRequestException(
+        'Stripe Price ID for the target plan is not configured; cannot switch active Stripe subscription.',
+      );
+    }
 
-    let grantedCredits = 0;
-    if (prorate && calc.isUpgrade && calc.proratedCreditDelta > 0) {
-      grantedCredits = calc.proratedCreditDelta;
-      await this.quotaService.grantCreditsAtomic({
+    await this.stripeClient.switchSubscriptionPrice({
+      stripeSubscriptionId: subscription.stripeSubscriptionId,
+      newPriceId: targetPriceId,
+      prorate,
+      prorationBehavior: isUpgradeOrCreditIncrease
+        ? 'always_invoice'
+        : prorate
+          ? 'create_prorations'
+          : 'none',
+      paymentBehavior: 'error_if_incomplete',
+      metadata: {
         organizationId,
-        credits: grantedCredits,
-        action: 'plan_upgrade_proration',
+        planId: targetPlan.id,
+        planSlug: targetPlan.slug,
+        billingCycle: dto.billingCycle,
+        previousPlanId: subscription.planId,
+        previousPlanSlug: currentPlan.slug,
+        previousBillingCycle: subscription.billingCycle,
+        proratedCreditDelta: String(calc.proratedCreditDelta),
         actorUserId: userId,
-        metadataJson: {
-          fromPlan: subscription.plan.slug,
-          toPlan: targetPlan.slug,
-          billingCycle: dto.billingCycle,
-          remainingRatio: calc.remainingRatio,
-        },
-      });
+      },
+    });
+
+    // Upgrades are fulfilled and prorated credits granted strictly by verified Stripe invoice.paid webhooks.
+    if (!isUpgradeOrCreditIncrease) {
+      subscription.planId = targetPlan.id;
+      subscription.billingCycle = dto.billingCycle;
+      subscription.cancelAtPeriodEnd = false;
+      subscription.autoRenew = true;
+      subscription.updatedBy = userId;
+      await this.subRepo.save(subscription);
     }
 
     return {
       subscriptionId: subscription.id,
-      planSlug: targetPlan.slug,
-      billingCycle: dto.billingCycle,
+      planSlug: isUpgradeOrCreditIncrease ? currentPlan.slug : targetPlan.slug,
+      targetPlanSlug: targetPlan.slug,
+      billingCycle: isUpgradeOrCreditIncrease ? subscription.billingCycle : dto.billingCycle,
+      targetBillingCycle: dto.billingCycle,
+      pendingPaymentVerification: isUpgradeOrCreditIncrease,
       proration: calc,
-      proratedCreditsGranted: grantedCredits,
+      proratedCreditsGranted: 0,
     };
   }
 
   async cancelSubscription(organizationId: string, userId: string) {
     const subscription = await this.subRepo.findOne({ where: { organizationId } });
     if (!subscription) throw new NotFoundException('No active workspace subscription found.');
-
-    if (subscription.stripeSubscriptionId && this.stripeClient.isConfigured()) {
-      await this.stripeClient.setSubscriptionCancelAtPeriodEnd(subscription.stripeSubscriptionId, true);
+    if (!subscription.stripeSubscriptionId || subscription.status === 'incomplete') {
+      throw new BadRequestException('No active paid Stripe subscription found to cancel.');
     }
+
+    await this.stripeClient.setSubscriptionCancelAtPeriodEnd(subscription.stripeSubscriptionId, true);
 
     subscription.cancelAtPeriodEnd = true;
     subscription.autoRenew = false;
@@ -498,13 +537,20 @@ export class BillingService {
   async resumeSubscription(organizationId: string, userId: string) {
     const subscription = await this.subRepo.findOne({ where: { organizationId } });
     if (!subscription) throw new NotFoundException('No workspace subscription found.');
-
-    if (subscription.stripeSubscriptionId && this.stripeClient.isConfigured()) {
-      await this.stripeClient.setSubscriptionCancelAtPeriodEnd(
-        subscription.stripeSubscriptionId,
-        false,
+    if (
+      !subscription.stripeSubscriptionId ||
+      subscription.status === 'incomplete' ||
+      subscription.status === 'canceled'
+    ) {
+      throw new BadRequestException(
+        'Subscription cannot be resumed without an active Stripe subscription; start checkout instead.',
       );
     }
+
+    await this.stripeClient.setSubscriptionCancelAtPeriodEnd(
+      subscription.stripeSubscriptionId,
+      false,
+    );
 
     subscription.cancelAtPeriodEnd = false;
     subscription.autoRenew = true;
@@ -603,7 +649,8 @@ export class BillingService {
         organizationId,
         planId: starter.id,
         billingCycle: 'monthly',
-        status: 'active',
+        status: 'incomplete',
+        autoRenew: false,
         createdBy: userId,
         updatedBy: userId,
       });

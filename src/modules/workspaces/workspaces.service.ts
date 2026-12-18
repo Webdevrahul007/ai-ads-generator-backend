@@ -322,6 +322,10 @@ export class WorkspacesService {
   }
 
   async createProject(orgId: string, userId: string, dto: CreateProjectDto) {
+    if (dto.defaultBrandKitId) {
+      await this.assertBrandKitBelongsToOrg(orgId, dto.defaultBrandKitId);
+    }
+
     const project = this.projectRepo.create({
       organizationId: orgId,
       name: dto.name.trim(),
@@ -338,6 +342,10 @@ export class WorkspacesService {
   async updateProject(orgId: string, projectId: string, userId: string, dto: UpdateProjectDto) {
     const project = await this.projectRepo.findOne({ where: { id: projectId, organizationId: orgId } });
     if (!project) throw new NotFoundException('Project not found.');
+
+    if (dto.defaultBrandKitId !== undefined && dto.defaultBrandKitId !== null) {
+      await this.assertBrandKitBelongsToOrg(orgId, dto.defaultBrandKitId);
+    }
 
     if (dto.name !== undefined) project.name = dto.name.trim();
     if (dto.description !== undefined) project.description = dto.description.trim() || null;
@@ -365,13 +373,24 @@ export class WorkspacesService {
   }
 
   async createBrandKit(orgId: string, userId: string, dto: CreateBrandKitDto) {
+    if (dto.projectId) {
+      await this.assertProjectBelongsToOrg(orgId, dto.projectId);
+    }
+
+    let validatedLogoUrl: string | null = null;
+    if (dto.logoUrl?.trim()) {
+      validatedLogoUrl = (
+        await validateExternalUrl(dto.logoUrl.trim(), { httpsOnly: true })
+      ).toString();
+    }
+
     const kit = this.brandKitRepo.create({
       organizationId: orgId,
       projectId: dto.projectId ?? null,
       name: dto.name.trim(),
       domain: dto.domain.trim().toLowerCase(),
       industry: dto.industry?.trim() ?? 'E-Commerce',
-      logoUrl: dto.logoUrl ?? null,
+      logoUrl: validatedLogoUrl,
       primaryColor: dto.primaryColor ?? '#141414',
       secondaryColor: dto.secondaryColor ?? '#EB6308',
       badgeTint: dto.badgeTint ?? '#FFE27A',
@@ -389,7 +408,16 @@ export class WorkspacesService {
   }
 
   async extractBrandKitFromUrl(orgId: string, userId: string, dto: ExtractBrandKitDto) {
-    const response = await safeFetch(dto.url, {
+    if (dto.projectId) {
+      await this.assertProjectBelongsToOrg(orgId, dto.projectId);
+    }
+
+    const validatedSourceUrl = (
+      await validateExternalUrl(dto.url, { httpsOnly: true })
+    ).toString();
+
+    const response = await safeFetch(validatedSourceUrl, {
+      httpsOnly: true,
       timeoutMs: 8000,
       headers: {
         'User-Agent': 'AdCrexBrandExtractor/1.0',
@@ -401,7 +429,12 @@ export class WorkspacesService {
     }
 
     const html = (await response.text()).slice(0, 512_000);
-    const meta = extractBrandMetadataFromHtml(html, dto.url);
+    const meta = extractBrandMetadataFromHtml(html, validatedSourceUrl);
+    const safeLogoUrl = meta.logoUrl
+      ? await validateExternalUrl(meta.logoUrl, { httpsOnly: true })
+          .then((u) => u.toString())
+          .catch(() => null)
+      : null;
 
     const kit = this.brandKitRepo.create({
       organizationId: orgId,
@@ -409,7 +442,7 @@ export class WorkspacesService {
       name: meta.name,
       domain: meta.domain,
       industry: 'E-Commerce',
-      logoUrl: meta.logoUrl,
+      logoUrl: safeLogoUrl,
       primaryColor: meta.primaryColor,
       secondaryColor: meta.secondaryColor,
       badgeTint: '#FFE27A',
@@ -420,7 +453,7 @@ export class WorkspacesService {
       guidelines: meta.description,
       previewHeadline: meta.tagline,
       previewBody: meta.description,
-      extractedSourceUrl: dto.url,
+      extractedSourceUrl: validatedSourceUrl,
       createdBy: userId,
       updatedBy: userId,
     });
@@ -434,11 +467,18 @@ export class WorkspacesService {
     });
     if (!kit) throw new NotFoundException('Brand kit not found.');
 
+    let validatedLogoUrl: string | undefined;
+    if (dto.logoUrl !== undefined) {
+      validatedLogoUrl = dto.logoUrl.trim()
+        ? (await validateExternalUrl(dto.logoUrl.trim(), { httpsOnly: true })).toString()
+        : undefined;
+    }
+
     Object.assign(kit, {
       ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
       ...(dto.domain !== undefined ? { domain: dto.domain.trim().toLowerCase() } : {}),
       ...(dto.industry !== undefined ? { industry: dto.industry.trim() } : {}),
-      ...(dto.logoUrl !== undefined ? { logoUrl: dto.logoUrl } : {}),
+      ...(dto.logoUrl !== undefined ? { logoUrl: validatedLogoUrl ?? null } : {}),
       ...(dto.primaryColor !== undefined ? { primaryColor: dto.primaryColor } : {}),
       ...(dto.secondaryColor !== undefined ? { secondaryColor: dto.secondaryColor } : {}),
       ...(dto.badgeTint !== undefined ? { badgeTint: dto.badgeTint } : {}),
@@ -484,6 +524,17 @@ export class WorkspacesService {
   }
 
   async createProduct(orgId: string, userId: string, dto: CreateProductDto) {
+    if (dto.brandKitId) {
+      await this.assertBrandKitBelongsToOrg(orgId, dto.brandKitId);
+    }
+
+    const safeImageUrl = dto.imageUrl?.trim()
+      ? (await validateExternalUrl(dto.imageUrl.trim(), { httpsOnly: true })).toString()
+      : null;
+    const safeProductUrl = dto.productUrl?.trim()
+      ? (await validateExternalUrl(dto.productUrl.trim(), { httpsOnly: true })).toString()
+      : null;
+
     const product = this.productRepo.create({
       organizationId: orgId,
       brandKitId: dto.brandKitId ?? null,
@@ -496,8 +547,8 @@ export class WorkspacesService {
       source: 'Manual',
       inStock: dto.inStock ?? true,
       description: dto.description?.trim() ?? null,
-      imageUrl: dto.imageUrl ?? null,
-      productUrl: dto.productUrl ?? null,
+      imageUrl: safeImageUrl,
+      productUrl: safeProductUrl,
       createdBy: userId,
       updatedBy: userId,
     });
@@ -505,7 +556,16 @@ export class WorkspacesService {
   }
 
   async importProductFromUrl(orgId: string, userId: string, dto: ImportProductUrlDto) {
-    const response = await safeFetch(dto.url, {
+    if (dto.brandKitId) {
+      await this.assertBrandKitBelongsToOrg(orgId, dto.brandKitId);
+    }
+
+    const validatedProductUrl = (
+      await validateExternalUrl(dto.url, { httpsOnly: true })
+    ).toString();
+
+    const response = await safeFetch(validatedProductUrl, {
+      httpsOnly: true,
       timeoutMs: 8000,
       headers: {
         'User-Agent': 'AdCrexProductImporter/1.0',
@@ -517,7 +577,12 @@ export class WorkspacesService {
     }
 
     const html = (await response.text()).slice(0, 512_000);
-    const meta = extractProductMetadataFromHtml(html, dto.url);
+    const meta = extractProductMetadataFromHtml(html, validatedProductUrl);
+    const safeImageUrl = meta.imageUrl
+      ? await validateExternalUrl(meta.imageUrl, { httpsOnly: true })
+          .then((u) => u.toString())
+          .catch(() => null)
+      : null;
 
     const product = this.productRepo.create({
       organizationId: orgId,
@@ -531,8 +596,8 @@ export class WorkspacesService {
       source: 'URL Import',
       inStock: true,
       description: meta.description || null,
-      imageUrl: meta.imageUrl,
-      productUrl: dto.url,
+      imageUrl: safeImageUrl,
+      productUrl: validatedProductUrl,
       createdBy: userId,
       updatedBy: userId,
     });
@@ -546,6 +611,10 @@ export class WorkspacesService {
     });
     if (!product) throw new NotFoundException('Product not found.');
 
+    if (dto.brandKitId !== undefined && dto.brandKitId !== null) {
+      await this.assertBrandKitBelongsToOrg(orgId, dto.brandKitId);
+    }
+
     if (dto.name !== undefined) product.name = dto.name.trim();
     if (dto.brand !== undefined) product.brand = dto.brand.trim();
     if (dto.brandKitId !== undefined) product.brandKitId = dto.brandKitId;
@@ -554,7 +623,11 @@ export class WorkspacesService {
     if (dto.category !== undefined) product.category = dto.category.trim();
     if (dto.inStock !== undefined) product.inStock = dto.inStock;
     if (dto.description !== undefined) product.description = dto.description.trim() || null;
-    if (dto.imageUrl !== undefined) product.imageUrl = dto.imageUrl;
+    if (dto.imageUrl !== undefined) {
+      product.imageUrl = dto.imageUrl.trim()
+        ? (await validateExternalUrl(dto.imageUrl.trim(), { httpsOnly: true })).toString()
+        : null;
+    }
     product.updatedBy = userId;
 
     return this.productRepo.save(product);
@@ -574,6 +647,15 @@ export class WorkspacesService {
   async connectShopify(orgId: string, userId: string, dto: ConnectShopifyDto) {
     const org = await this.findOrgOrThrow(orgId);
     const normalizedDomain = dto.shopifyDomain.trim().toLowerCase();
+
+    const existingOwner = await this.orgRepo.findOne({
+      where: { shopifyDomain: normalizedDomain },
+    });
+    if (existingOwner && existingOwner.id !== orgId) {
+      throw new ConflictException(
+        'This Shopify domain is already connected to another workspace.',
+      );
+    }
 
     // Enforce HTTPS + non-private DNS check against SSRF
     const shopUrl = await validateExternalUrl(`https://${normalizedDomain}`, {
@@ -659,7 +741,12 @@ export class WorkspacesService {
         typeof firstVariant?.inventory_quantity === 'number'
           ? firstVariant.inventory_quantity > 0
           : true;
-      const imageUrl = item.image?.src ?? item.images?.[0]?.src ?? null;
+      const rawImageUrl = item.image?.src ?? item.images?.[0]?.src ?? null;
+      const imageUrl = rawImageUrl
+        ? await validateExternalUrl(rawImageUrl, { httpsOnly: true })
+            .then((u) => u.toString())
+            .catch(() => null)
+        : null;
       const cleanDescription = item.body_html
         ? item.body_html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 2000)
         : null;
@@ -710,6 +797,24 @@ export class WorkspacesService {
       updatedCount,
       products: savedProducts,
     };
+  }
+
+  private async assertProjectBelongsToOrg(orgId: string, projectId: string): Promise<void> {
+    const project = await this.projectRepo.findOne({
+      where: { id: projectId, organizationId: orgId },
+    });
+    if (!project) {
+      throw new NotFoundException('Project not found in this workspace.');
+    }
+  }
+
+  private async assertBrandKitBelongsToOrg(orgId: string, brandKitId: string): Promise<void> {
+    const kit = await this.brandKitRepo.findOne({
+      where: { id: brandKitId, organizationId: orgId },
+    });
+    if (!kit) {
+      throw new NotFoundException('Brand kit not found in this workspace.');
+    }
   }
 
   private async findOrgOrThrow(orgId: string): Promise<OrganizationEntity> {

@@ -1,6 +1,7 @@
 import { ValidationPipe, VersioningType } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
 import 'reflect-metadata';
@@ -9,10 +10,13 @@ import { REQUEST_ID_HEADER } from './common/middleware/request-id.middleware';
 import type { AppConfig } from './config/configuration';
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule, {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bufferLogs: true,
     rawBody: true,
   });
+
+  app.useBodyParser('json', { limit: '1mb' });
+  app.useBodyParser('urlencoded', { limit: '1mb', extended: true });
 
   const logger = app.get(Logger);
   app.useLogger(logger);
@@ -48,7 +52,11 @@ async function bootstrap(): Promise<void> {
 
   app.enableShutdownHooks();
 
-  await app.listen(appConfig.port, '0.0.0.0');
+  const server = await app.listen(appConfig.port, '0.0.0.0');
+  if (server && typeof server.headersTimeout === 'number') {
+    server.headersTimeout = 15_000;
+    server.keepAliveTimeout = 65_000;
+  }
   logger.log(`AdCrex API listening on ${appConfig.appUrl} (0.0.0.0:${appConfig.port})`);
 }
 

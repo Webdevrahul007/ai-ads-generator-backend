@@ -39,7 +39,7 @@ export class GenerateImageDto {
   preferredProviderSlug?: 'nano_banana' | 'flux';
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   referenceImageUrl?: string;
 

@@ -1,8 +1,9 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { PinoLogger } from 'nestjs-pino';
 import { Repository } from 'typeorm';
+import { safeFetch } from '../../common/security/ssrf.util';
 import type { ProvidersEnvConfig } from '../../config/configuration';
 import { BrandKitEntity } from '../../database/entities/brand-commerce.entities';
 import {
@@ -227,6 +228,17 @@ export class SeoContentService {
       );
     }
 
+    const latestJob = await this.jobRepo.findOne({
+      where: { id: reserved.job.id, organizationId },
+    });
+    if (
+      !latestJob ||
+      latestJob.status === 'cancelled' ||
+      (latestJob.creditsReserved > 0 && latestJob.creditsCharged === 0)
+    ) {
+      throw new BadRequestException('SEO generation job was cancelled before completion.');
+    }
+
     const uniqueSlug = await this.resolveUniqueSlug(organizationId, slugifyTitle(generated.title));
     const finalStatus: SeoPostStatus = dto.publishImmediately ? 'published' : 'draft';
 
@@ -391,6 +403,7 @@ export class SeoContentService {
     let baseUrl = DEFAULT_GEMINI_BASE_URL;
     let model = 'gemini-2.5-flash';
 
+    let isLocalSandbox = false;
     if (geminiEntry) {
       const ctx = await this.providerRegistry
         .resolveExecutionContext(geminiEntry)
@@ -398,6 +411,8 @@ export class SeoContentService {
       if (ctx) {
         apiKey = ctx.apiKey || apiKey;
         baseUrl = normalizeBaseUrl(ctx.provider.baseUrl, DEFAULT_GEMINI_BASE_URL);
+        isLocalSandbox =
+          process.env.NODE_ENV === 'test' && ctx.settings['__e2e_local_sandbox'] === true;
         const defaultModel = ctx.settings['default_model'] as { model?: string } | undefined;
         if (defaultModel?.model) {
           model = defaultModel.model;
@@ -422,23 +437,41 @@ export class SeoContentService {
       .filter(Boolean)
       .join(' ');
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20_000);
+    const requestBody = JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+      },
+    });
+    const requestHeaders = {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    };
+
     try {
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-          },
-        }),
-        signal: controller.signal,
-      });
+      let response: Response;
+      if (isLocalSandbox) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 20_000);
+        try {
+          response = await fetch(endpoint, {
+            method: 'POST',
+            headers: requestHeaders,
+            body: requestBody,
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+      } else {
+        response = await safeFetch(endpoint, {
+          httpsOnly: true,
+          timeoutMs: 20_000,
+          method: 'POST',
+          headers: requestHeaders,
+          body: requestBody,
+        });
+      }
 
       if (!response.ok) {
         return null;
@@ -473,8 +506,8 @@ export class SeoContentService {
         metaDescription: (parsed.metaDescription || fallback.metaDescription).slice(0, 320),
         wordCount: countMarkdownWords(parsed.contentMarkdown),
       };
-    } finally {
-      clearTimeout(timer);
+    } catch {
+      return null;
     }
   }
 }

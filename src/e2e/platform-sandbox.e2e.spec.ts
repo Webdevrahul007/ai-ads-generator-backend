@@ -12,9 +12,10 @@ import { JwtModule, JwtService } from '@nestjs/jwt';
 import { getDataSourceToken, getRepositoryToken } from '@nestjs/typeorm';
 import type { EventEmitter } from 'node:events';
 import { createHmac } from 'node:crypto';
+import dns from 'node:dns/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import Stripe from 'stripe';
 import { GlobalExceptionFilter } from '../common/filters/global-exception.filter';
 import { RateLimitGuard } from '../common/guards/rate-limit.guard';
@@ -55,6 +56,7 @@ import {
 import {
   OrganizationEntity,
   OrganizationMemberEntity,
+  ProjectEntity,
 } from '../database/entities/identity.entities';
 import {
   AdCampaignEntity,
@@ -320,6 +322,17 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 // --- E2E Test Suite ---
 
 test('Phase 6 E2E: provider sandbox failover + full Nest HTTP API lifecycle + security hardening', async () => {
+  const origDnsLookup = dns.lookup.bind(dns);
+  const dnsStub = mock.method(dns, 'lookup', async (hostname: string, opts?: any) => {
+    if (
+      hostname === 'cdn.adcrex.test' ||
+      hostname === 'cdn.shotstack.test' ||
+      hostname === 'glowlabs.example.com'
+    ) {
+      return [{ address: '93.184.216.34', family: 4 }];
+    }
+    return origDnsLookup(hostname, opts);
+  });
   const prevNodeEnv = process.env.NODE_ENV;
   process.env.NODE_ENV = 'test';
   const sandboxUrls: Record<string, string> = {};
@@ -509,10 +522,33 @@ test('Phase 6 E2E: provider sandbox failover + full Nest HTTP API lifecycle + se
   };
 
   const enqueuedJobs: Array<{ queue: string; name: string; payload: any }> = [];
+  const cancelledJobIds = new Set<string>();
   const mockQueueManager = {
     enqueue: async (queue: string, name: string, payload: any) => {
+      if (payload?.generationJobId && cancelledJobIds.has(payload.generationJobId)) {
+        throw new Error('Generation job was cancelled.');
+      }
       enqueuedJobs.push({ queue, name, payload });
       return { bullJobId: `job-${enqueuedJobs.length}`, queueName: queue, deduplicated: false };
+    },
+    isGenerationJobCancelled: async (generationJobId: string, organizationId?: string) => {
+      if (cancelledJobIds.has(generationJobId)) return true;
+      const job = await jobRepo.findOne({
+        where: organizationId ? { id: generationJobId, organizationId } : { id: generationJobId },
+      });
+      if (!job) return false;
+      return job.status === 'cancelled' || (job.creditsReserved > 0 && job.creditsCharged === 0);
+    },
+    cancelGenerationQueueJobs: async (generationJobId: string) => {
+      cancelledJobIds.add(generationJobId);
+      let removedCount = 0;
+      for (let i = enqueuedJobs.length - 1; i >= 0; i -= 1) {
+        if (enqueuedJobs[i]?.payload?.generationJobId === generationJobId) {
+          enqueuedJobs.splice(i, 1);
+          removedCount += 1;
+        }
+      }
+      return { removedCount };
     },
   };
 
@@ -708,10 +744,12 @@ test('Phase 6 E2E: provider sandbox failover + full Nest HTTP API lifecycle + se
   const competitorAdRepo = new InMemoryRepository<CompetitorAdEntity>();
   const socialAccountRepo = new InMemoryRepository<SocialAccountEntity>();
   const adCampaignRepo = new InMemoryRepository<AdCampaignEntity>();
+  const projectRepo = new InMemoryRepository<ProjectEntity>();
 
   const repoRegistry = new Map<unknown, InMemoryRepository<any>>([
     [OrganizationEntity, orgRepo],
     [OrganizationMemberEntity, memberRepo],
+    [ProjectEntity, projectRepo],
     [BrandKitEntity, brandKitRepo],
     [PricingPlanEntity, planRepo],
     [ProviderEntity, providerRepo],
@@ -890,6 +928,7 @@ test('Phase 6 E2E: provider sandbox failover + full Nest HTTP API lifecycle + se
             socialAccountRepo as any,
             adCampaignRepo as any,
             libraryRepo as any,
+            projectRepo as any,
             bus,
             mockPinoLogger as any,
             mockConfigService as any,
@@ -1095,8 +1134,48 @@ test('Phase 6 E2E: provider sandbox failover + full Nest HTTP API lifecycle + se
     const unauthRes = await fetch(`${baseUrl}/v1/workspaces/${orgId}/seo-posts`);
     assert.equal(unauthRes.status, 401);
 
-    // 2) Signed Stripe top-up webhook + replay deduplication
+    // 2) Signed Stripe top-up webhook + replay deduplication + unpaid checkout protection
     const stripe = new Stripe('sk_test_e2e_dummy');
+
+    const unpaidStripePayload = JSON.stringify({
+      id: 'evt_e2e_topup_unpaid_1',
+      object: 'event',
+      type: 'checkout.session.completed',
+      created: Math.floor(Date.now() / 1000),
+      data: {
+        object: {
+          id: 'cs_test_e2e_unpaid_1',
+          mode: 'payment',
+          payment_status: 'unpaid',
+          customer: 'cus_e2e_123',
+          amount_total: 4900,
+          currency: 'usd',
+          payment_intent: 'pi_test_e2e_unpaid_1',
+          metadata: {
+            type: 'credit_topup',
+            organizationId: orgId,
+            userId,
+            credits: '500',
+            packId: 'growth-500',
+          },
+        },
+      },
+    });
+    const unpaidSig = stripe.webhooks.generateTestHeaderString({
+      payload: unpaidStripePayload,
+      secret: testStripeWebhookSecret,
+    });
+    const whUnpaid = await fetch(`${baseUrl}/v1/webhooks/stripe`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'stripe-signature': unpaidSig,
+      },
+      body: unpaidStripePayload,
+    });
+    assert.equal(whUnpaid.status, 201);
+    assert.equal((await orgRepo.findOne({ where: { id: orgId } }))?.creditBalance, 100);
+
     const stripePayload = JSON.stringify({
       id: 'evt_e2e_topup_1',
       object: 'event',
@@ -1106,6 +1185,7 @@ test('Phase 6 E2E: provider sandbox failover + full Nest HTTP API lifecycle + se
         object: {
           id: 'cs_test_e2e_1',
           mode: 'payment',
+          payment_status: 'paid',
           customer: 'cus_e2e_123',
           amount_total: 4900,
           currency: 'usd',
@@ -1150,12 +1230,69 @@ test('Phase 6 E2E: provider sandbox failover + full Nest HTTP API lifecycle + se
     assert.equal(((await wh2.json()) as { deduplicated: boolean }).deduplicated, true);
     assert.equal((await orgRepo.findOne({ where: { id: orgId } }))?.creditBalance, 600);
 
-    // 3) Signed Shotstack provider webhook
+    // Updating billing profile creates an incomplete subscription row; plan change must be rejected
+    const profileRes = await fetch(`${baseUrl}/v1/workspaces/${orgId}/billing/profile`, {
+      method: 'PATCH',
+      headers: authHeaders,
+      body: JSON.stringify({ billingEmail: 'founder@adcrex.test' }),
+    });
+    assert.equal(profileRes.status, 200);
+    const profileSub = (await profileRes.json()) as SubscriptionEntity;
+    assert.equal(profileSub.status, 'incomplete');
+    assert.equal(profileSub.autoRenew, false);
+
+    const unpaidUpgradeRes = await fetch(
+      `${baseUrl}/v1/workspaces/${orgId}/billing/subscription/change-plan`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ planSlug: 'starter', billingCycle: 'annual', prorate: true }),
+      },
+    );
+    assert.equal(unpaidUpgradeRes.status, 400);
+    assert.equal((await orgRepo.findOne({ where: { id: orgId } }))?.creditBalance, 600);
+
+    // 3) Signed Shotstack provider webhook + fail-closed secret / signature / URL / replay checks
+    const unconfiguredWhRes = await fetch(`${baseUrl}/v1/webhooks/providers/heygen`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ video_id: 'hg-unconfigured', status: 'completed' }),
+    });
+    assert.equal(unconfiguredWhRes.status, 503);
+
     const ssRaw = JSON.stringify({
       id: 'ss-wh-1',
       status: 'done',
       url: 'https://cdn.adcrex.test/final.mp4',
     });
+    const badSsWhRes = await fetch(`${baseUrl}/v1/webhooks/providers/shotstack`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-shotstack-signature': 'deadbeef',
+      },
+      body: ssRaw,
+    });
+    assert.equal(badSsWhRes.status, 401);
+
+    const evilUrlRaw = JSON.stringify({
+      id: 'ss-wh-evil-url',
+      status: 'done',
+      url: 'https://169.254.169.254/latest/meta-data',
+    });
+    const evilUrlSig = createHmac('sha256', testShotstackWebhookSecret)
+      .update(evilUrlRaw)
+      .digest('hex');
+    const evilUrlRes = await fetch(`${baseUrl}/v1/webhooks/providers/shotstack`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-shotstack-signature': evilUrlSig,
+      },
+      body: evilUrlRaw,
+    });
+    assert.equal(evilUrlRes.status, 400);
+
     const ssSig = createHmac('sha256', testShotstackWebhookSecret).update(ssRaw).digest('hex');
     const ssWhRes = await fetch(`${baseUrl}/v1/webhooks/providers/shotstack`, {
       method: 'POST',
@@ -1166,6 +1303,17 @@ test('Phase 6 E2E: provider sandbox failover + full Nest HTTP API lifecycle + se
       body: ssRaw,
     });
     assert.equal(ssWhRes.status, 201);
+
+    const ssWhReplay = await fetch(`${baseUrl}/v1/webhooks/providers/shotstack`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-shotstack-signature': ssSig,
+      },
+      body: ssRaw,
+    });
+    assert.equal(ssWhReplay.status, 201);
+    assert.equal(((await ssWhReplay.json()) as { deduplicated: boolean }).deduplicated, true);
 
     // 4) SeoContentModule E2E (calls Gemini sandbox, deducts 3 credits, edits post)
     const seoCreateRes = await fetch(`${baseUrl}/v1/workspaces/${orgId}/seo-posts/generate`, {
@@ -1386,11 +1534,93 @@ test('Phase 6 E2E: provider sandbox failover + full Nest HTTP API lifecycle + se
     assert.ok(rateLimitedResponse, 'Expected RateLimitGuard to return HTTP 429');
     assert.ok(rateLimitedResponse.headers.get('retry-after'));
 
+    // 8) Cancel-and-refund hardening: cancel removes queued jobs, refunds once, rejects duplicate cancel & delayed webhook
+    const orgBeforeCancel = await orgRepo.findOne({ where: { id: orgId } });
+    const balanceBeforeOrch = orgBeforeCancel!.creditBalance;
+    const orchCancelRes = await fetch(
+      `${baseUrl}/v1/workspaces/${orgId}/generation-jobs/orchestrate-4-variants`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'render',
+          briefPrompt: 'Spring Serum Drop 4x Variants',
+          brandKitId,
+          aspectRatio: '9:16',
+        }),
+      },
+    );
+    assert.equal(orchCancelRes.status, 201);
+    const orchCancelBody = (await orchCancelRes.json()) as {
+      job: GenerationJobEntity;
+      variants: GenerationVariantEntity[];
+    };
+    const cancelledJobId = orchCancelBody.job.id;
+    assert.ok(
+      enqueuedJobs.some((j) => j.payload?.generationJobId === cancelledJobId),
+      'Expected orchestrated render jobs to be queued before cancel',
+    );
+
+    const cancelRes = await fetch(
+      `${baseUrl}/v1/workspaces/${orgId}/generation-jobs/${cancelledJobId}/cancel`,
+      { method: 'POST', headers: authHeaders },
+    );
+    assert.equal(cancelRes.status, 201);
+    const cancelBody = (await cancelRes.json()) as GenerationJobEntity;
+    assert.equal(cancelBody.status, 'cancelled');
+    assert.equal(cancelBody.creditsCharged, 0);
+
+    const orgAfterCancel = await orgRepo.findOne({ where: { id: orgId } });
+    assert.equal(orgAfterCancel!.creditBalance, balanceBeforeOrch);
+    assert.equal(
+      enqueuedJobs.filter((j) => j.payload?.generationJobId === cancelledJobId).length,
+      0,
+      'Expected queued BullMQ jobs for cancelled generation to be removed',
+    );
+
+    const secondCancelRes = await fetch(
+      `${baseUrl}/v1/workspaces/${orgId}/generation-jobs/${cancelledJobId}/cancel`,
+      { method: 'POST', headers: authHeaders },
+    );
+    assert.equal(secondCancelRes.status, 400);
+
+    const shotstackRenderForCancelled = await renderRepo.findOne({
+      where: { generationJobId: cancelledJobId },
+    });
+    if (shotstackRenderForCancelled) {
+      shotstackRenderForCancelled.externalRenderId = 'ss-cancelled-render-999';
+      await renderRepo.save(shotstackRenderForCancelled);
+    }
+    const delayedRenderPayload = JSON.stringify({
+      id: 'ss-cancelled-render-999',
+      event_id: 'evt_shotstack_delayed_cancel_1',
+      status: 'completed',
+      url: 'https://cdn.shotstack.test/renders/free-output.mp4',
+    });
+    const delayedSig = createHmac('sha256', testShotstackWebhookSecret)
+      .update(delayedRenderPayload)
+      .digest('hex');
+    const delayedWhRes = await fetch(`${baseUrl}/v1/webhooks/providers/shotstack`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-shotstack-signature': delayedSig,
+        'x-webhook-timestamp': String(Math.floor(Date.now() / 1000)),
+      },
+      body: delayedRenderPayload,
+    });
+    assert.equal(delayedWhRes.status, 201);
+    const delayedWhBody = (await delayedWhRes.json()) as { matched?: boolean };
+    assert.equal(delayedWhBody.matched, false);
+    const cancelledJobAfterWh = await jobRepo.findOne({ where: { id: cancelledJobId } });
+    assert.equal(cancelledJobAfterWh?.status, 'cancelled');
+
     // Confirm realtime progress events were emitted across SEO, Remix, and Campaign publishing
     assert.ok(realtimeEvents.some((e) => e.currentStage === 'completed'));
     assert.ok(realtimeEvents.some((e) => e.currentStage === 'campaign_published'));
     assert.ok(sandboxHits.size >= 8);
   } finally {
+    dnsStub.mock.restore();
     process.env.NODE_ENV = prevNodeEnv;
     busSub?.unsubscribe();
     if (app) {

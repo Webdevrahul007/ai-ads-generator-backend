@@ -227,6 +227,11 @@ export class AuthService {
 
   async authenticateSso(dto: SsoExchangeDto, meta: SessionClientMeta): Promise<AuthTokenResponse> {
     const profile = await this.ssoVerifier.verify(dto);
+    if (!profile.emailVerified || !profile.email?.trim() || !profile.providerUserId?.trim()) {
+      throw new UnauthorizedException('SSO provider must supply a verified email and subject.');
+    }
+
+    const normalizedEmail = profile.email.trim().toLowerCase();
 
     const user = await this.dataSource.transaction(async (manager) => {
       const uRepo = manager.getRepository(UserEntity);
@@ -242,59 +247,9 @@ export class AuthService {
       let targetUser: UserEntity | null = null;
       if (identity) {
         targetUser = await uRepo.findOne({ where: { id: identity.userId } });
-      } else {
-        targetUser = await uRepo.findOne({ where: { email: profile.email } });
-      }
-
-      if (!targetUser) {
-        targetUser = uRepo.create({
-          email: profile.email,
-          passwordHash: null,
-          fullName: profile.fullName,
-          avatarUrl: profile.avatarUrl,
-          systemRole: 'user',
-          emailVerifiedAt: profile.emailVerified ? new Date() : null,
-          notificationPrefsJson: DEFAULT_NOTIFICATION_PREFS,
-          lastLoginAt: new Date(),
-          isActive: true,
-        });
-        await uRepo.save(targetUser);
-
-        const workspaceName = `${profile.fullName}'s Workspace`;
-        const org = orgRepo.create({
-          name: workspaceName,
-          slug: buildWorkspaceSlug(workspaceName),
-          ownerId: targetUser.id,
-          creditBalance: 50,
-          paygEnabled: false,
-          paygSpendingCapCents: 50000,
-          createdBy: targetUser.id,
-          updatedBy: targetUser.id,
-        });
-        await orgRepo.save(org);
-
-        await mRepo.save(
-          mRepo.create({
-            organizationId: org.id,
-            userId: targetUser.id,
-            role: 'owner',
-            joinedAt: new Date(),
-            createdBy: targetUser.id,
-            updatedBy: targetUser.id,
-          }),
-        );
-
-        await projRepo.save(
-          projRepo.create({
-            organizationId: org.id,
-            name: 'Default Campaign',
-            slug: 'default',
-            status: 'active',
-            createdBy: targetUser.id,
-            updatedBy: targetUser.id,
-          }),
-        );
-      } else {
+        if (!targetUser) {
+          throw new UnauthorizedException('Linked user account is unavailable.');
+        }
         if (!targetUser.isActive) {
           throw new UnauthorizedException('User account is disabled.');
         }
@@ -302,10 +257,89 @@ export class AuthService {
         if (!targetUser.avatarUrl && profile.avatarUrl) {
           targetUser.avatarUrl = profile.avatarUrl;
         }
-        if (!targetUser.emailVerifiedAt && profile.emailVerified) {
-          targetUser.emailVerifiedAt = new Date();
-        }
         await uRepo.save(targetUser);
+      } else {
+        targetUser = await uRepo.findOne({ where: { email: normalizedEmail } });
+
+        if (!targetUser) {
+          targetUser = uRepo.create({
+            email: normalizedEmail,
+            passwordHash: null,
+            fullName: profile.fullName,
+            avatarUrl: profile.avatarUrl,
+            systemRole: 'user',
+            emailVerifiedAt: new Date(),
+            notificationPrefsJson: DEFAULT_NOTIFICATION_PREFS,
+            lastLoginAt: new Date(),
+            isActive: true,
+          });
+          await uRepo.save(targetUser);
+
+          const workspaceName = `${profile.fullName}'s Workspace`;
+          const org = orgRepo.create({
+            name: workspaceName,
+            slug: buildWorkspaceSlug(workspaceName),
+            ownerId: targetUser.id,
+            creditBalance: 50,
+            paygEnabled: false,
+            paygSpendingCapCents: 50000,
+            createdBy: targetUser.id,
+            updatedBy: targetUser.id,
+          });
+          await orgRepo.save(org);
+
+          await mRepo.save(
+            mRepo.create({
+              organizationId: org.id,
+              userId: targetUser.id,
+              role: 'owner',
+              joinedAt: new Date(),
+              createdBy: targetUser.id,
+              updatedBy: targetUser.id,
+            }),
+          );
+
+          await projRepo.save(
+            projRepo.create({
+              organizationId: org.id,
+              name: 'Default Campaign',
+              slug: 'default',
+              status: 'active',
+              createdBy: targetUser.id,
+              updatedBy: targetUser.id,
+            }),
+          );
+        } else {
+          if (!targetUser.isActive) {
+            throw new UnauthorizedException('User account is disabled.');
+          }
+          if (targetUser.systemRole !== 'user') {
+            throw new ConflictException('Privileged accounts cannot be auto-linked via SSO.');
+          }
+          if (!targetUser.emailVerifiedAt) {
+            throw new ConflictException(
+              'An account with this email already exists with an unverified email address and cannot be auto-linked.',
+            );
+          }
+
+          const existingProviderLink = await oRepo.findOne({
+            where: { userId: targetUser.id, provider: profile.provider },
+          });
+          if (
+            existingProviderLink &&
+            existingProviderLink.providerUserId !== profile.providerUserId
+          ) {
+            throw new ConflictException(
+              `Another ${profile.provider} identity is already linked to this account.`,
+            );
+          }
+
+          targetUser.lastLoginAt = new Date();
+          if (!targetUser.avatarUrl && profile.avatarUrl) {
+            targetUser.avatarUrl = profile.avatarUrl;
+          }
+          await uRepo.save(targetUser);
+        }
       }
 
       const encryptedAccess = profile.accessToken
@@ -320,12 +354,12 @@ export class AuthService {
           userId: targetUser.id,
           provider: profile.provider,
           providerUserId: profile.providerUserId,
-          email: profile.email,
+          email: normalizedEmail,
           accessTokenEnc: encryptedAccess,
           refreshTokenEnc: encryptedRefresh,
         });
       } else {
-        identity.email = profile.email;
+        identity.email = normalizedEmail;
         if (encryptedAccess) identity.accessTokenEnc = encryptedAccess;
         if (encryptedRefresh) identity.refreshTokenEnc = encryptedRefresh;
       }
@@ -565,18 +599,30 @@ export class AuthService {
     };
   }
 
-  private async revokeAllUserSessions(userId: string): Promise<void> {
+  async revokeAllUserSessions(userId: string, extraSessionIds: string[] = []): Promise<number> {
     const activeSessions = await this.sessionRepo.find({
       where: { userId, revokedAt: IsNull() },
     });
-    if (!activeSessions.length) return;
 
-    const now = new Date();
-    for (const s of activeSessions) {
-      s.revokedAt = now;
+    if (activeSessions.length > 0) {
+      const now = new Date();
+      for (const s of activeSessions) {
+        s.revokedAt = now;
+      }
+      await this.sessionRepo.save(activeSessions);
     }
-    await this.sessionRepo.save(activeSessions);
-    await Promise.allSettled(activeSessions.map((s) => this.markSessionRevokedInRedis(s.id)));
+
+    const sessionIdsToRevoke = Array.from(
+      new Set([
+        ...activeSessions.map((s) => s.id),
+        ...extraSessionIds.filter((sid) => typeof sid === 'string' && sid.trim().length > 0),
+      ]),
+    );
+    await Promise.allSettled(
+      sessionIdsToRevoke.map((sid) => this.markSessionRevokedInRedis(sid)),
+    );
+
+    return activeSessions.length;
   }
 
   private async markSessionRevokedInRedis(sessionId: string): Promise<void> {

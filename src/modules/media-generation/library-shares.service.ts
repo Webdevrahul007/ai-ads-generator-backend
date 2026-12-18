@@ -8,10 +8,12 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { hashPassword, verifyPassword } from '../../common/security/crypto.util';
+import { validateExternalUrl } from '../../common/security/ssrf.util';
 import {
   LibraryItemEntity,
   PublicShareEntity,
 } from '../../database/entities/media-generation.entities';
+import { GenerationQuotaService } from './generation-quota.service';
 import type {
   CreateLibraryItemDto,
   CreatePublicShareDto,
@@ -26,6 +28,7 @@ export class LibrarySharesService {
     private readonly libraryRepo: Repository<LibraryItemEntity>,
     @InjectRepository(PublicShareEntity)
     private readonly shareRepo: Repository<PublicShareEntity>,
+    private readonly quotaService: GenerationQuotaService,
   ) {}
 
   // --- Library ---
@@ -58,8 +61,22 @@ export class LibrarySharesService {
   }
 
   async createLibraryItem(organizationId: string, userId: string, dto: CreateLibraryItemDto) {
+    await this.quotaService.assertWorkspaceForeignKeys(organizationId, {
+      projectId: dto.projectId,
+      brandKitId: dto.brandKitId,
+      generationJobId: dto.generationJobId,
+      assetId: dto.assetId,
+    });
+
     const canvasLayers = dto.canvasLayersJson
       ? (sanitizeSvgCanvasLayers(dto.canvasLayersJson) as unknown as Record<string, unknown>[])
+      : null;
+
+    const safeThumbnailUrl = dto.thumbnailUrl?.trim()
+      ? (await validateExternalUrl(dto.thumbnailUrl.trim(), { httpsOnly: true })).toString()
+      : null;
+    const safeMediaUrl = dto.mediaUrl?.trim()
+      ? (await validateExternalUrl(dto.mediaUrl.trim(), { httpsOnly: true })).toString()
       : null;
 
     const item = this.libraryRepo.create({
@@ -77,8 +94,8 @@ export class LibrarySharesService {
       badgeLabel: dto.badgeLabel?.trim() ?? `${dto.itemType.toUpperCase()} ${dto.aspectRatio ?? '9:16'}`,
       status: dto.status ?? 'Ready',
       durationLabel: dto.durationLabel ?? null,
-      thumbnailUrl: dto.thumbnailUrl ?? null,
-      mediaUrl: dto.mediaUrl ?? null,
+      thumbnailUrl: safeThumbnailUrl,
+      mediaUrl: safeMediaUrl,
       promptOrScript: dto.promptOrScript?.trim() ?? null,
       canvasLayersJson: canvasLayers,
       isFavorite: false,
@@ -228,6 +245,11 @@ export class LibrarySharesService {
     share.viewCount += 1;
     await this.shareRepo.save(share);
 
+    const safeLibraryItem =
+      share.libraryItem && share.libraryItem.organizationId === share.organizationId
+        ? share.libraryItem
+        : null;
+
     return {
       requiresPassword: false,
       shareSlug: share.shareSlug,
@@ -235,19 +257,19 @@ export class LibrarySharesService {
       allowRemix: share.allowRemix,
       viewCount: share.viewCount,
       expiresAt: share.expiresAt,
-      item: share.libraryItem
+      item: safeLibraryItem
         ? {
-            id: share.libraryItem.id,
-            itemType: share.libraryItem.itemType,
-            title: share.libraryItem.title,
-            brandName: share.libraryItem.brandName,
-            channel: share.libraryItem.channel,
-            aspectRatio: share.libraryItem.aspectRatio,
-            badgeLabel: share.libraryItem.badgeLabel,
-            durationLabel: share.libraryItem.durationLabel,
-            thumbnailUrl: share.libraryItem.thumbnailUrl,
-            mediaUrl: share.libraryItem.mediaUrl,
-            canvasLayersJson: share.libraryItem.canvasLayersJson,
+            id: safeLibraryItem.id,
+            itemType: safeLibraryItem.itemType,
+            title: safeLibraryItem.title,
+            brandName: safeLibraryItem.brandName,
+            channel: safeLibraryItem.channel,
+            aspectRatio: safeLibraryItem.aspectRatio,
+            badgeLabel: safeLibraryItem.badgeLabel,
+            durationLabel: safeLibraryItem.durationLabel,
+            thumbnailUrl: safeLibraryItem.thumbnailUrl,
+            mediaUrl: safeLibraryItem.mediaUrl,
+            canvasLayersJson: safeLibraryItem.canvasLayersJson,
           }
         : null,
     };

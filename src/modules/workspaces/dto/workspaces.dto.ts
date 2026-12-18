@@ -117,7 +117,7 @@ export class CreateBrandKitDto {
   industry?: string;
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true, require_tld: false })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   logoUrl?: string;
 
@@ -187,7 +187,7 @@ export class UpdateBrandKitDto {
   industry?: string;
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true, require_tld: false })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   logoUrl?: string;
 
@@ -239,7 +239,7 @@ export class UpdateBrandKitDto {
 }
 
 export class ExtractBrandKitDto {
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   url: string;
 
@@ -293,12 +293,12 @@ export class CreateProductDto {
   description?: string;
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true, require_tld: false })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   imageUrl?: string;
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true, require_tld: false })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   productUrl?: string;
 }
@@ -344,13 +344,13 @@ export class UpdateProductDto {
   description?: string;
 
   @IsOptional()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true, require_tld: false })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   imageUrl?: string;
 }
 
 export class ImportProductUrlDto {
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+  @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   url: string;
 

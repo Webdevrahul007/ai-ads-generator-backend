@@ -1,3 +1,5 @@
+import { sanitizeUpstreamErrorMessage } from '../../common/security/log-redaction.util';
+
 export class ProviderExecutionError extends Error {
   constructor(
     public readonly providerSlug: string,
@@ -50,7 +52,7 @@ export function classifyProviderError(err: unknown): ClassifiedProviderError {
   if (err instanceof ProviderExecutionError) {
     return {
       code: err.code,
-      message: err.message,
+      message: sanitizeUpstreamErrorMessage(err.message, 250),
       retryable: err.options.retryable,
       shouldTripCircuit: err.options.shouldTripCircuit,
       statusCode: err.options.statusCode,
@@ -64,7 +66,7 @@ export function classifyProviderError(err: unknown): ClassifiedProviderError {
       /timeout|timed out|ECONNRESET|ECONNREFUSED|ENOTFOUND|fetch failed/i.test(err.message);
     return {
       code: isAbort ? 'PROVIDER_NETWORK_OR_TIMEOUT' : 'PROVIDER_EXECUTION_ERROR',
-      message: err.message,
+      message: sanitizeUpstreamErrorMessage(err.message, 200),
       retryable: true,
       shouldTripCircuit: true,
     };
@@ -85,13 +87,19 @@ export async function parseProviderJsonResponse<T>(
   const rawText = await response.text();
   if (!response.ok) {
     const classified = classifyHttpStatus(response.status);
-    let upstreamDetail = rawText.slice(0, 300);
+    let upstreamDetail = 'Upstream provider request failed';
     try {
-      const parsed = JSON.parse(rawText) as { error?: { message?: string }; message?: string; detail?: string };
-      upstreamDetail =
-        parsed.error?.message ?? parsed.message ?? parsed.detail ?? upstreamDetail;
+      const parsed = JSON.parse(rawText) as {
+        error?: { message?: string };
+        message?: string;
+        detail?: string;
+      };
+      const candidate = parsed.error?.message ?? parsed.message ?? parsed.detail;
+      if (typeof candidate === 'string' && candidate.trim()) {
+        upstreamDetail = sanitizeUpstreamErrorMessage(candidate);
+      }
     } catch {
-      // keep raw snippet
+      // Do not echo arbitrary raw HTML/stack trace response bodies to clients or database records
     }
     throw new ProviderExecutionError(
       providerSlug,

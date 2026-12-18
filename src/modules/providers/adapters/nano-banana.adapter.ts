@@ -122,7 +122,7 @@ export class NanoBananaAdapter implements BaseProviderAdapter {
     url: string,
   ): Promise<{ mimeType: string; data: string } | null> {
     try {
-      const res = await safeFetch(url, { timeoutMs: 8000 });
+      const res = await safeFetch(url, { httpsOnly: true, timeoutMs: 8000 });
       if (!res.ok) return null;
       const mimeType = res.headers.get('content-type')?.split(';')[0]?.trim() || 'image/jpeg';
       const arrayBuf = await res.arrayBuffer();
