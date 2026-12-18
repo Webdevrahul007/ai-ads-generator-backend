@@ -6,6 +6,7 @@ export interface AppConfig {
   appUrl: string;
   frontendUrl: string;
   apiPrefix: string;
+  apiDocsEnabled: boolean;
   logLevel: EnvConfig['LOG_LEVEL'];
 }
 
@@ -113,6 +114,7 @@ export function buildTypedConfig(env: EnvConfig) {
       appUrl: env.APP_URL,
       frontendUrl: env.FRONTEND_URL,
       apiPrefix: env.API_PREFIX,
+      apiDocsEnabled: env.API_DOCS_ENABLED ?? env.NODE_ENV !== 'production',
       logLevel: env.LOG_LEVEL,
     } satisfies AppConfig,
     auth: {

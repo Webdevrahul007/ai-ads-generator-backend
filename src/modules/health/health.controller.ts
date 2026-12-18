@@ -1,4 +1,5 @@
 import { Controller, Get, HttpStatus, Logger, Res, VERSION_NEUTRAL } from '@nestjs/common';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { Response } from 'express';
 import { DataSource } from 'typeorm';
@@ -8,10 +9,12 @@ import { RateLimit } from '../../common/guards/rate-limit.guard';
 import { RedisService } from '../redis/redis.service';
 import { StorageService } from '../storage/storage.service';
 
+@ApiTags('System & Health')
 @Controller({ version: VERSION_NEUTRAL })
 export class RootStatusController {
   @Public()
   @RateLimit({ limit: 60, windowSec: 60, keyPrefix: 'health:root', scope: 'ip' })
+  @ApiOperation({ summary: 'API root service status' })
   @Get()
   getRoot() {
     return {
@@ -25,6 +28,7 @@ export class RootStatusController {
   }
 }
 
+@ApiTags('System & Health')
 @Controller({ path: 'health', version: '1' })
 export class HealthController {
   private readonly logger = new Logger(HealthController.name);
@@ -37,6 +41,7 @@ export class HealthController {
 
   @Public()
   @RateLimit({ limit: 60, windowSec: 60, keyPrefix: 'health:check', scope: 'ip' })
+  @ApiOperation({ summary: 'Check service and dependency readiness' })
   @Get()
   async check(@Res() res: Response): Promise<void> {
     const mysqlOk = await this.checkMysql();

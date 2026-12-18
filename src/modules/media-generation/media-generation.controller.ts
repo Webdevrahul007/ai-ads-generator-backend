@@ -11,6 +11,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { ApiBearerAuth, ApiHeader, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { CurrentUser, OrgRoles, Public } from '../../common/auth/auth.decorators';
 import type { AuthenticatedUser } from '../../common/auth/auth.types';
@@ -28,6 +29,7 @@ import {
 import { LibrarySharesService } from './library-shares.service';
 import { MediaGenerationService } from './media-generation.service';
 
+@ApiBearerAuth('bearer')
 @Controller({ path: 'workspaces/:orgId', version: '1' })
 @UseGuards(OrgAccessGuard)
 export class MediaGenerationController {
@@ -38,6 +40,7 @@ export class MediaGenerationController {
 
   // --- 4-Variant Agent Orchestration & Unified Jobs ---
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('editor')
   @RateLimit({ limit: 20, windowSec: 60, keyPrefix: 'studio:orchestrate' })
   @Post('generation-jobs/orchestrate-4-variants')
@@ -51,6 +54,7 @@ export class MediaGenerationController {
     return this.mediaService.orchestrateFourVariants(orgId, user.id, dto, reqId);
   }
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('editor')
   @RateLimit({ limit: 20, windowSec: 60, keyPrefix: 'studio:shotstack:render' })
   @Post('studios/shotstack/render')
@@ -64,18 +68,21 @@ export class MediaGenerationController {
     return this.mediaService.submitShotstackRender(orgId, user.id, dto, reqId);
   }
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('viewer')
   @Get('generation-jobs')
   listGenerationJobs(@Param('orgId') orgId: string, @Query('jobType') jobType?: string) {
     return this.mediaService.listGenerationJobs(orgId, jobType);
   }
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('viewer')
   @Get('generation-jobs/:jobId')
   getGenerationJobDetail(@Param('orgId') orgId: string, @Param('jobId') jobId: string) {
     return this.mediaService.getGenerationJobDetail(orgId, jobId);
   }
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('editor')
   @RateLimit({ limit: 30, windowSec: 60, keyPrefix: 'studio:job:cancel' })
   @Post('generation-jobs/:jobId/cancel')
@@ -89,6 +96,7 @@ export class MediaGenerationController {
 
   // --- Assets ---
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('editor')
   @RateLimit({ limit: 40, windowSec: 60, keyPrefix: 'assets:presign' })
   @Post('assets/presign')
@@ -100,6 +108,7 @@ export class MediaGenerationController {
     return this.mediaService.presignAndRegisterAsset(orgId, user.id, dto);
   }
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('editor')
   @RateLimit({ limit: 40, windowSec: 60, keyPrefix: 'assets:confirm' })
   @Post('assets/:assetId/confirm')
@@ -111,6 +120,7 @@ export class MediaGenerationController {
     return this.mediaService.confirmAssetUpload(orgId, assetId, user.id);
   }
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('viewer')
   @RateLimit({ limit: 60, windowSec: 60, keyPrefix: 'assets:download' })
   @Get('assets/:assetId/download')
@@ -118,12 +128,14 @@ export class MediaGenerationController {
     return this.mediaService.getAssetDownloadUrl(orgId, assetId);
   }
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('viewer')
   @Get('assets')
   listAssets(@Param('orgId') orgId: string, @Query('assetType') assetType?: string) {
     return this.mediaService.listAssets(orgId, assetType);
   }
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('admin')
   @Delete('assets/:assetId')
   deleteAsset(@Param('orgId') orgId: string, @Param('assetId') assetId: string) {
@@ -132,6 +144,7 @@ export class MediaGenerationController {
 
   // --- Creative Library ---
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('viewer')
   @Get('library')
   listLibraryItems(
@@ -149,6 +162,7 @@ export class MediaGenerationController {
     });
   }
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('editor')
   @Post('library')
   createLibraryItem(
@@ -159,12 +173,14 @@ export class MediaGenerationController {
     return this.libraryShares.createLibraryItem(orgId, user.id, dto);
   }
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('viewer')
   @Get('library/:itemId')
   getLibraryItem(@Param('orgId') orgId: string, @Param('itemId') itemId: string) {
     return this.libraryShares.getLibraryItem(orgId, itemId);
   }
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('editor')
   @Patch('library/:itemId')
   updateLibraryItem(
@@ -176,6 +192,7 @@ export class MediaGenerationController {
     return this.libraryShares.updateLibraryItem(orgId, itemId, user.id, dto);
   }
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('editor')
   @RateLimit({ limit: 30, windowSec: 60, keyPrefix: 'library:duplicate' })
   @Post('library/:itemId/duplicate')
@@ -187,6 +204,7 @@ export class MediaGenerationController {
     return this.libraryShares.duplicateLibraryItem(orgId, itemId, user.id);
   }
 
+  @ApiTags('Studios & Media Library')
   @OrgRoles('admin')
   @Delete('library/:itemId')
   deleteLibraryItem(@Param('orgId') orgId: string, @Param('itemId') itemId: string) {
@@ -195,12 +213,14 @@ export class MediaGenerationController {
 
   // --- Workspace Share Management ---
 
+  @ApiTags('Shares')
   @OrgRoles('viewer')
   @Get('shares')
   listShares(@Param('orgId') orgId: string) {
     return this.libraryShares.listShares(orgId);
   }
 
+  @ApiTags('Shares')
   @OrgRoles('editor')
   @RateLimit({ limit: 30, windowSec: 60, keyPrefix: 'shares:create' })
   @Post('shares')
@@ -212,6 +232,7 @@ export class MediaGenerationController {
     return this.libraryShares.createShare(orgId, user.id, dto);
   }
 
+  @ApiTags('Shares')
   @OrgRoles('admin')
   @Delete('shares/:shareId')
   revokeShare(@Param('orgId') orgId: string, @Param('shareId') shareId: string) {
@@ -219,6 +240,7 @@ export class MediaGenerationController {
   }
 }
 
+@ApiTags('Shares')
 @Controller({ path: 'shares', version: '1' })
 @UseGuards(RateLimitGuard)
 export class PublicSharesViewerController {
@@ -226,6 +248,7 @@ export class PublicSharesViewerController {
 
   @Public()
   @RateLimit({ limit: 60, windowSec: 60, keyPrefix: 'shares:view', scope: 'ip' })
+  @ApiHeader({ name: 'x-share-password', required: false, description: 'Optional share password' })
   @Get(':shareSlug')
   viewShare(
     @Param('shareSlug') shareSlug: string,

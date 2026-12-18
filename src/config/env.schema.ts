@@ -8,6 +8,11 @@ const booleanFromEnv = z
     return normalized === 'true' || normalized === '1' || normalized === 'yes';
   });
 
+const optionalBooleanFromEnv = z.preprocess(
+  (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+  booleanFromEnv.optional(),
+);
+
 const KNOWN_DEFAULT_JWT_ACCESS = 'dev-access-secret-replace-in-production-32chars';
 const KNOWN_DEFAULT_JWT_REFRESH = 'dev-refresh-secret-replace-in-production-32chars';
 const KNOWN_DEFAULT_TOKEN_ENC_KEY =
@@ -44,6 +49,7 @@ export const envSchema = z
     APP_URL: z.string().url().default('http://localhost:3000'),
     FRONTEND_URL: z.string().url().default('http://localhost:3000'),
     API_PREFIX: z.string().min(1).default('v1'),
+    API_DOCS_ENABLED: optionalBooleanFromEnv,
     LOG_LEVEL: z
       .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
       .default('debug'),

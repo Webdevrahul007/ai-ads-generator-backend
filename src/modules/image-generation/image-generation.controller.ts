@@ -10,6 +10,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { CurrentUser, OrgRoles } from '../../common/auth/auth.decorators';
 import type { AuthenticatedUser } from '../../common/auth/auth.types';
@@ -22,6 +23,8 @@ import {
 } from './dto/image-generation.dto';
 import { ImageGenerationService } from './image-generation.service';
 
+@ApiTags('Image Studio')
+@ApiBearerAuth('bearer')
 @Controller({ path: 'workspaces/:orgId/studios/image', version: '1' })
 @UseGuards(OrgAccessGuard)
 export class ImageGenerationController {

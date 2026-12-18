@@ -7,6 +7,7 @@ import {
   Sse,
   UseGuards,
 } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { interval, map, merge, Observable } from 'rxjs';
 import { Repository } from 'typeorm';
@@ -15,6 +16,8 @@ import { GenerationJobEntity } from '../../database/entities/media-generation.en
 import { OrgAccessGuard } from '../auth/guards/org-access.guard';
 import { RealtimeBusService } from './realtime-bus.service';
 
+@ApiTags('Realtime Events')
+@ApiBearerAuth('bearer')
 @Controller({ path: 'workspaces/:orgId/events', version: '1' })
 @UseGuards(OrgAccessGuard)
 export class RealtimeController {
@@ -25,6 +28,7 @@ export class RealtimeController {
   ) {}
 
   @OrgRoles('viewer')
+  @ApiOperation({ summary: 'Subscribe to Server-Sent Events for workspace job updates' })
   @Sse('stream')
   async streamWorkspaceEvents(
     @Param('orgId') orgId: string,

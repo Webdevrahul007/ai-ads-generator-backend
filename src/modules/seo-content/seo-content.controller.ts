@@ -9,6 +9,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, OrgRoles } from '../../common/auth/auth.decorators';
 import type { AuthenticatedUser } from '../../common/auth/auth.types';
 import { RateLimit } from '../../common/guards/rate-limit.guard';
@@ -17,6 +18,8 @@ import { OrgAccessGuard } from '../auth/guards/org-access.guard';
 import { GenerateSeoPostDto, UpdateSeoPostDto } from './dto/seo-content.dto';
 import { SeoContentService } from './seo-content.service';
 
+@ApiTags('SEO Content')
+@ApiBearerAuth('bearer')
 @Controller({ path: 'workspaces/:orgId/seo-posts', version: '1' })
 @UseGuards(OrgAccessGuard)
 export class SeoContentController {

@@ -8,6 +8,7 @@ import 'reflect-metadata';
 import { AppModule } from './app.module';
 import { REQUEST_ID_HEADER } from './common/middleware/request-id.middleware';
 import type { AppConfig } from './config/configuration';
+import { OPENAPI_DOCS_PATH, setupApiDocumentation } from './config/openapi.setup';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
@@ -40,6 +41,11 @@ async function bootstrap(): Promise<void> {
     type: VersioningType.URI,
     defaultVersion: '1',
   });
+
+  const docsEnabled = setupApiDocumentation(app, appConfig);
+  if (docsEnabled) {
+    logger.log(`OpenAPI Scalar docs mounted at ${appConfig.appUrl}${OPENAPI_DOCS_PATH}`);
+  }
 
   app.useGlobalPipes(
     new ValidationPipe({

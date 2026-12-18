@@ -1,4 +1,5 @@
 import { Body, Controller, Delete, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { CurrentUser, OrgRoles } from '../../common/auth/auth.decorators';
 import type { AuthenticatedUser } from '../../common/auth/auth.types';
@@ -7,6 +8,8 @@ import { OrgAccessGuard } from '../auth/guards/org-access.guard';
 import { GenerateVideoDto } from './dto/video-generation.dto';
 import { VideoGenerationService } from './video-generation.service';
 
+@ApiTags('Video Studio')
+@ApiBearerAuth('bearer')
 @Controller({ path: 'workspaces/:orgId/studios/video', version: '1' })
 @UseGuards(OrgAccessGuard)
 export class VideoGenerationController {

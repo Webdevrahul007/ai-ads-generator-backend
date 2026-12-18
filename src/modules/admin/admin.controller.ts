@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, Roles } from '../../common/auth/auth.decorators';
 import type { AuthenticatedUser } from '../../common/auth/auth.types';
 import { RateLimit } from '../../common/guards/rate-limit.guard';
@@ -16,6 +17,8 @@ import {
   UpsertProviderSettingDto,
 } from './dto/admin.dto';
 
+@ApiTags('Admin')
+@ApiBearerAuth('bearer')
 @Controller({ path: 'admin', version: '1' })
 export class AdminController {
   constructor(

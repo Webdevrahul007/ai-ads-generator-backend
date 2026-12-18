@@ -9,6 +9,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import { Public, Roles } from '../../common/auth/auth.decorators';
@@ -16,6 +17,7 @@ import { RateLimit, RateLimitGuard } from '../../common/guards/rate-limit.guard'
 import { SystemRolesGuard } from '../auth/guards/system-roles.guard';
 import { WebhooksService } from './webhooks.service';
 
+@ApiTags('Webhooks')
 @Controller({ path: 'webhooks', version: '1' })
 @UseGuards(RateLimitGuard)
 export class WebhooksController {
@@ -62,6 +64,8 @@ export class WebhooksController {
   }
 }
 
+@ApiTags('Admin')
+@ApiBearerAuth('bearer')
 @Controller({ path: 'admin/webhooks', version: '1' })
 @UseGuards(SystemRolesGuard)
 @Roles('admin', 'super_admin')

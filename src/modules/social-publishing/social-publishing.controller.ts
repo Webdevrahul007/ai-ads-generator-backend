@@ -12,6 +12,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { CurrentUser, OrgRoles, Public } from '../../common/auth/auth.decorators';
 import type { AuthenticatedUser } from '../../common/auth/auth.types';
@@ -33,6 +34,8 @@ import {
 } from './social-oauth-state.util';
 import { SocialPublishingService } from './social-publishing.service';
 
+@ApiTags('Social Publishing & Ads')
+@ApiBearerAuth('bearer')
 @Controller({ path: 'workspaces/:orgId/social-accounts', version: '1' })
 @UseGuards(OrgAccessGuard)
 export class WorkspaceSocialAccountsController {
@@ -81,6 +84,7 @@ export class WorkspaceSocialAccountsController {
   }
 }
 
+@ApiTags('Social Publishing & Ads')
 @Controller({ path: 'social-accounts', version: '1' })
 export class SocialOAuthCallbackController {
   constructor(private readonly socialService: SocialPublishingService) {}
@@ -146,6 +150,8 @@ export class SocialOAuthCallbackController {
   }
 }
 
+@ApiTags('Social Publishing & Ads')
+@ApiBearerAuth('bearer')
 @Controller({ path: 'workspaces/:orgId/ads-upload/campaigns', version: '1' })
 @UseGuards(OrgAccessGuard)
 export class AdsUploadController {

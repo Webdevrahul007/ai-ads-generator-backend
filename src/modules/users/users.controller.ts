@@ -1,4 +1,5 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/auth/auth.decorators';
 import type { AuthenticatedUser } from '../../common/auth/auth.types';
 import { RateLimit } from '../../common/guards/rate-limit.guard';
@@ -10,6 +11,8 @@ import {
 } from './dto/users.dto';
 import { UsersService } from './users.service';
 
+@ApiTags('Users & Profile')
+@ApiBearerAuth('bearer')
 @Controller({ path: 'users', version: '1' })
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}

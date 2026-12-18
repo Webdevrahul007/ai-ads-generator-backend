@@ -10,6 +10,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { CurrentUser, OrgRoles } from '../../common/auth/auth.decorators';
 import type { AuthenticatedUser } from '../../common/auth/auth.types';
@@ -24,6 +25,8 @@ import {
 } from './dto/competitor.dto';
 import { CompetitorService } from './competitor.service';
 
+@ApiTags('Competitor Intelligence')
+@ApiBearerAuth('bearer')
 @Controller({ path: 'workspaces/:orgId/competitors', version: '1' })
 @UseGuards(OrgAccessGuard)
 export class CompetitorController {
