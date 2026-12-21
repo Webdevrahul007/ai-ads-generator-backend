@@ -8,8 +8,11 @@ import {
 } from '../../database/entities/media-generation.entities';
 import { GenerationQuotaService } from '../media-generation/generation-quota.service';
 import {
+  appendProductContextToPrompt,
   calculateGenerationCreditCost,
+  isLikelyImageMediaUrl,
   parseAspectRatioDimensions,
+  resolveSafeHttpsUrlOrNull,
   sanitizeSvgCanvasLayers,
 } from '../media-generation/studio-helpers.util';
 import { QueueManagerService } from '../queues/queue-manager.service';
@@ -35,7 +38,21 @@ export class ImageGenerationService {
     dto: GenerateImageDto,
     correlationId?: string,
   ) {
-    const mode = dto.mode ?? 'text_to_image';
+    const product = dto.productId
+      ? ((await this.quotaService.resolveWorkspaceProduct?.(organizationId, dto.productId)) ??
+        null)
+      : null;
+
+    const explicitRefUrl = dto.referenceImageUrl?.trim()
+      ? (await validateExternalUrl(dto.referenceImageUrl.trim(), { httpsOnly: true })).toString()
+      : null;
+    const productRefUrl =
+      !explicitRefUrl && isLikelyImageMediaUrl(product?.imageUrl)
+        ? await resolveSafeHttpsUrlOrNull(product?.imageUrl)
+        : null;
+    const safeReferenceImageUrl = explicitRefUrl ?? productRefUrl;
+
+    const mode = dto.mode ?? (safeReferenceImageUrl ? 'product_shot' : 'text_to_image');
     const aspectRatio = dto.aspectRatio ?? '1:1';
     const count = dto.count ?? 1;
     const { width, height } = parseAspectRatioDimensions(aspectRatio, 1024);
@@ -43,10 +60,7 @@ export class ImageGenerationService {
       imageMode: mode,
       count,
     });
-
-    const safeReferenceImageUrl = dto.referenceImageUrl?.trim()
-      ? (await validateExternalUrl(dto.referenceImageUrl.trim(), { httpsOnly: true })).toString()
-      : null;
+    const finalPrompt = appendProductContextToPrompt(dto.prompt, product, 2000);
 
     const reserved = await this.quotaService.reserveAndCreateJob({
       organizationId,
@@ -59,13 +73,14 @@ export class ImageGenerationService {
       featureFlagKey: 'studio.image_generation',
       preferredProviderSlug: dto.preferredProviderSlug,
       idempotencyKey: dto.idempotencyKey,
-      promptOrScript: dto.prompt.trim(),
+      promptOrScript: finalPrompt,
       inputPayloadJson: {
         mode,
         aspectRatio,
         width,
         height,
         count,
+        referenceImageUrl: safeReferenceImageUrl,
         preferredProviderSlug: dto.preferredProviderSlug,
       },
       creditsRequired,
@@ -79,7 +94,7 @@ export class ImageGenerationService {
         idempotencyKey: reserved.job.idempotencyKey,
         correlationId,
         preferredProviderSlug: reserved.resolvedProviderSlug,
-        prompt: dto.prompt.trim(),
+        prompt: finalPrompt,
         mode,
         aspectRatio,
         width,

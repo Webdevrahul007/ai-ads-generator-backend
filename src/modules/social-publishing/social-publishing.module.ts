@@ -4,8 +4,11 @@ import { ProjectEntity } from '../../database/entities/identity.entities';
 import { LibraryItemEntity } from '../../database/entities/media-generation.entities';
 import {
   AdCampaignEntity,
+  AdCampaignMetricEntity,
   SocialAccountEntity,
 } from '../../database/entities/social-ads.entities';
+import { AdPerformanceController } from './ad-performance.controller';
+import { AdPerformanceService } from './ad-performance.service';
 import {
   AdsUploadController,
   SocialOAuthCallbackController,
@@ -18,6 +21,7 @@ import { SocialPublishingService } from './social-publishing.service';
     TypeOrmModule.forFeature([
       SocialAccountEntity,
       AdCampaignEntity,
+      AdCampaignMetricEntity,
       LibraryItemEntity,
       ProjectEntity,
     ]),
@@ -26,8 +30,9 @@ import { SocialPublishingService } from './social-publishing.service';
     WorkspaceSocialAccountsController,
     SocialOAuthCallbackController,
     AdsUploadController,
+    AdPerformanceController,
   ],
-  providers: [SocialPublishingService],
-  exports: [SocialPublishingService],
+  providers: [SocialPublishingService, AdPerformanceService],
+  exports: [SocialPublishingService, AdPerformanceService],
 })
 export class SocialPublishingModule {}

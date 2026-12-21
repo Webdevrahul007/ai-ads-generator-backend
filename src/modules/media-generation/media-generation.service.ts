@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { validateExternalUrl } from '../../common/security/ssrf.util';
+import { safeFetch, validateExternalUrl } from '../../common/security/ssrf.util';
 import { BrandKitEntity, ProductEntity } from '../../database/entities/brand-commerce.entities';
 import {
   AssetEntity,
@@ -24,7 +24,9 @@ import {
   sanitizeFilename,
   StorageService,
 } from '../storage/storage.service';
+import { extractProductMetadataFromHtml } from '../workspaces/html-metadata.util';
 import type {
+  GenerateAdsFromProductUrlDto,
   OrchestrateFourVariantsDto,
   PresignAssetUploadDto,
   SubmitShotstackRenderDto,
@@ -33,8 +35,11 @@ import { GenerationQuotaService } from './generation-quota.service';
 import {
   buildDefaultShotstackTimeline,
   buildFourVariantSpecs,
+  buildProductBrief,
   calculateGenerationCreditCost,
+  isLikelyImageMediaUrl,
   parseAspectRatioDimensions,
+  resolveSafeHttpsUrlOrNull,
 } from './studio-helpers.util';
 
 @Injectable()
@@ -82,24 +87,30 @@ export class MediaGenerationService {
     const safeSourceMediaUrl = dto.sourceMediaUrl?.trim()
       ? (await validateExternalUrl(dto.sourceMediaUrl.trim(), { httpsOnly: true })).toString()
       : undefined;
+    const safeProductImageUrl = isLikelyImageMediaUrl(product?.imageUrl)
+      ? await resolveSafeHttpsUrlOrNull(product?.imageUrl)
+      : null;
+    const safeProductUrl = await resolveSafeHttpsUrlOrNull(product?.productUrl);
+    const safeBrandLogoUrl = isLikelyImageMediaUrl(brandKit?.logoUrl)
+      ? await resolveSafeHttpsUrlOrNull(brandKit?.logoUrl)
+      : null;
+    const referenceImageUrl =
+      (safeSourceMediaUrl && isLikelyImageMediaUrl(safeSourceMediaUrl)
+        ? safeSourceMediaUrl
+        : null) ?? safeProductImageUrl;
 
     const aspectRatio = dto.aspectRatio ?? '9:16';
     const specs = buildFourVariantSpecs({
       productName: product?.name,
+      productDescription: product?.description,
       brandName: brandKit?.name,
       basePromptOrScript: dto.briefPrompt,
       voiceTone: brandKit?.voiceTone,
+      styleBlueprint: dto.styleBlueprint ?? null,
     });
 
     const capability = dto.mode;
-    const featureFlagKey =
-      dto.mode === 'ugc'
-        ? 'studio.ugc_generation'
-        : dto.mode === 'render'
-          ? 'studio.shotstack_variants'
-          : dto.mode === 'video'
-            ? 'studio.video_generation'
-            : 'studio.image_generation';
+    const featureFlagKey = this.resolveModeFeatureFlagKey(dto.mode);
 
     const creditsRequired =
       dto.mode === 'image'
@@ -125,6 +136,8 @@ export class MediaGenerationService {
         mode: dto.mode,
         aspectRatio,
         templateId: dto.templateId ?? null,
+        styleStrategy: dto.styleBlueprint?.strategy ?? null,
+        pitchAngle: dto.styleBlueprint?.pitchAngle ?? null,
       },
       creditsRequired,
     });
@@ -181,9 +194,11 @@ export class MediaGenerationService {
         actorName: dto.actorName ?? 'Studio Creator',
         sourceMediaUrl:
           safeSourceMediaUrl ??
-          product?.imageUrl ??
-          brandKit?.logoUrl ??
+          safeProductImageUrl ??
+          safeBrandLogoUrl ??
           'https://cdn.adcrex.io/assets/sample-product.mp4',
+        referenceImageUrl,
+        productUrl: safeProductUrl,
         templateId: dto.templateId ?? 'ugc-split-hook-v1',
         brandKit,
         projectId: dto.projectId ?? null,
@@ -207,6 +222,121 @@ export class MediaGenerationService {
       job: reserved.job,
       variants: savedVariants,
       deduplicated: false,
+    };
+  }
+
+  async generateAdsFromProductUrl(
+    organizationId: string,
+    userId: string,
+    dto: GenerateAdsFromProductUrlDto,
+    correlationId?: string,
+  ) {
+    const requestedModes: Array<'image' | 'video' | 'ugc' | 'render'> = dto.modes?.length
+      ? Array.from(new Set(dto.modes))
+      : ['image', 'video', 'ugc'];
+
+    await this.quotaService.assertWorkspaceForeignKeys(organizationId, {
+      projectId: dto.projectId,
+      brandKitId: dto.brandKitId,
+    });
+
+    await this.quotaService.assertCapabilitiesAvailable?.(
+      requestedModes.map((mode) => ({
+        capability: mode,
+        featureFlagKey: this.resolveModeFeatureFlagKey(mode),
+      })),
+    );
+
+    const totalCreditsRequired = requestedModes.reduce(
+      (sum, mode) => sum + this.calculateOrchestratedModeCredits(mode),
+      0,
+    );
+    await this.quotaService.assertCanAffordCredits?.(organizationId, totalCreditsRequired);
+
+    const validatedProductUrl = (
+      await validateExternalUrl(dto.url, { httpsOnly: true })
+    ).toString();
+
+    const response = await safeFetch(validatedProductUrl, {
+      httpsOnly: true,
+      timeoutMs: 8000,
+      headers: {
+        'User-Agent': 'AdCrexProductImporter/1.0',
+        Accept: 'text/html,application/xhtml+xml',
+      },
+    });
+    if (!response.ok) {
+      throw new BadRequestException(`Failed to fetch product page (HTTP ${response.status}).`);
+    }
+
+    const html = (await response.text()).slice(0, 512_000);
+    const meta = extractProductMetadataFromHtml(html, validatedProductUrl);
+    const safeImageUrl = await resolveSafeHttpsUrlOrNull(meta.imageUrl);
+
+    const product = await this.productRepo.save(
+      this.productRepo.create({
+        organizationId,
+        brandKitId: dto.brandKitId ?? null,
+        name: meta.name,
+        brand: meta.brand,
+        priceDisplay: meta.priceDisplay,
+        priceCents: meta.priceCents,
+        currency: meta.currency,
+        category: 'General',
+        source: 'URL Import',
+        inStock: true,
+        description: meta.description || null,
+        imageUrl: safeImageUrl,
+        productUrl: validatedProductUrl,
+        createdBy: userId,
+        updatedBy: userId,
+      }),
+    );
+
+    const briefPrompt = buildProductBrief(product, dto.briefPrompt, 2000);
+    const jobs: Array<{
+      mode: 'image' | 'video' | 'ugc' | 'render';
+      job: GenerationJobEntity;
+      variants: GenerationVariantEntity[];
+      deduplicated: boolean;
+    }> = [];
+
+    for (const mode of requestedModes) {
+      const modeIdempotencyKey = dto.idempotencyKey?.trim()
+        ? `${dto.idempotencyKey.trim()}:${mode}`
+        : undefined;
+
+      const result = await this.orchestrateFourVariants(
+        organizationId,
+        userId,
+        {
+          mode,
+          briefPrompt,
+          aspectRatio: dto.aspectRatio ?? '9:16',
+          projectId: dto.projectId,
+          brandKitId: dto.brandKitId,
+          productId: product.id,
+          actorId: dto.actorId,
+          actorName: dto.actorName,
+          sourceMediaUrl: safeImageUrl ?? undefined,
+          templateId: dto.templateId,
+          idempotencyKey: modeIdempotencyKey,
+        },
+        correlationId,
+      );
+
+      jobs.push({
+        mode,
+        job: result.job,
+        variants: result.variants,
+        deduplicated: result.deduplicated,
+      });
+    }
+
+    return {
+      product,
+      modes: requestedModes,
+      jobs,
     };
   }
 
@@ -545,6 +675,24 @@ export class MediaGenerationService {
     return { success: true };
   }
 
+  private resolveModeFeatureFlagKey(mode: 'ugc' | 'render' | 'video' | 'image'): string {
+    return mode === 'ugc'
+      ? 'studio.ugc_generation'
+      : mode === 'render'
+        ? 'studio.shotstack_variants'
+        : mode === 'video'
+          ? 'studio.video_generation'
+          : 'studio.image_generation';
+  }
+
+  private calculateOrchestratedModeCredits(mode: 'ugc' | 'render' | 'video' | 'image'): number {
+    return mode === 'image'
+      ? calculateGenerationCreditCost('image', { count: 4 })
+      : mode === 'video'
+        ? calculateGenerationCreditCost('video', { durationSec: 6, resolution: '1080p' }) * 4
+        : calculateGenerationCreditCost(mode, { variantCount: 4 });
+  }
+
   private async dispatchVariantJob(params: {
     mode: 'ugc' | 'render' | 'video' | 'image';
     organizationId: string;
@@ -557,6 +705,8 @@ export class MediaGenerationService {
     actorId: string;
     actorName: string;
     sourceMediaUrl: string;
+    referenceImageUrl: string | null;
+    productUrl: string | null;
     templateId: string;
     brandKit: BrandKitEntity | null;
     projectId: string | null;
@@ -575,11 +725,12 @@ export class MediaGenerationService {
         correlationId: params.correlationId,
         preferredProviderSlug: params.preferredProviderSlug,
         prompt: params.spec.prompt,
-        mode: 'text_to_image',
+        mode: params.referenceImageUrl ? 'product_shot' : 'text_to_image',
         aspectRatio: params.aspectRatio,
         width: dims.width,
         height: dims.height,
         count: 1,
+        referenceImageUrl: params.referenceImageUrl,
         projectId: params.projectId,
         brandKitId: params.brandKit?.id ?? null,
       };
@@ -609,6 +760,7 @@ export class MediaGenerationService {
         durationSec: 6,
         resolution: '1080p',
         aspectRatio: params.aspectRatio,
+        imageUrl: params.referenceImageUrl,
         withAudio: true,
         projectId: params.projectId,
         brandKitId: params.brandKit?.id ?? null,
@@ -667,6 +819,7 @@ export class MediaGenerationService {
         durationLabel: '15s',
         voiceStyle: 'Natural US',
         captionStyle: 'Bold Pop',
+        productUrl: params.productUrl,
         projectId: params.projectId,
         brandKitId: params.brandKit?.id ?? null,
       };

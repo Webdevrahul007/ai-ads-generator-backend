@@ -29,7 +29,7 @@ import { ProviderRouterService } from './provider-router.service';
     HeyGenAdapter,
     CreatifyAdapter,
   ],
-  exports: [ProviderRegistryService, ProviderRouterService],
+  exports: [ProviderRegistryService, ProviderRouterService, HeyGenAdapter],
 })
 export class ProvidersModule implements OnModuleInit {
   constructor(

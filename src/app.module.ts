@@ -6,6 +6,7 @@ import { AppLoggerModule } from './common/logger/app-logger.module';
 import { RequestIdMiddleware } from './common/middleware/request-id.middleware';
 import { AppConfigModule } from './config/app-config.module';
 import { DatabaseModule } from './database/database.module';
+import { AiIntelligenceModule } from './common/ai/ai-intelligence.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
@@ -13,6 +14,7 @@ import { BillingModule } from './modules/billing/billing.module';
 import { CompetitorModule } from './modules/competitor/competitor.module';
 import { HealthModule } from './modules/health/health.module';
 import { ImageGenerationModule } from './modules/image-generation/image-generation.module';
+import { LocalizationModule } from './modules/localization/localization.module';
 import { MediaGenerationModule } from './modules/media-generation/media-generation.module';
 import { ProvidersModule } from './modules/providers/providers.module';
 import { QueuesModule } from './modules/queues/queues.module';
@@ -31,6 +33,7 @@ import { WorkspacesModule } from './modules/workspaces/workspaces.module';
   imports: [
     AppConfigModule,
     AppLoggerModule,
+    AiIntelligenceModule,
     DatabaseModule,
     RedisModule,
     StorageModule,
@@ -41,6 +44,7 @@ import { WorkspacesModule } from './modules/workspaces/workspaces.module';
     ImageGenerationModule,
     VideoGenerationModule,
     UgcGenerationModule,
+    LocalizationModule,
     SeoContentModule,
     CompetitorModule,
     SocialPublishingModule,

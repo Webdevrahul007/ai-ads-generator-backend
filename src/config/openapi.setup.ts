@@ -20,6 +20,7 @@ export const OPENAPI_TAGS: ReadonlyArray<{ name: string; description: string }> 
   { name: 'Image Studio', description: 'AI image generation, canvas layers, and favorites' },
   { name: 'Video Studio', description: 'AI video generation jobs and outputs' },
   { name: 'UGC Studio', description: 'AI UGC creator video generation and jobs' },
+  { name: 'Localization & Dubbing', description: '1-click multi-language ad copy localization and lip-sync video dubbing' },
   { name: 'SEO Content', description: 'AI SEO blog and marketing content generation' },
   { name: 'Competitor Intelligence', description: 'Competitor tracking, ad library curation, and AI ad remixing' },
   { name: 'Social Publishing & Ads', description: 'Social OAuth connections and paid ad campaign publishing' },

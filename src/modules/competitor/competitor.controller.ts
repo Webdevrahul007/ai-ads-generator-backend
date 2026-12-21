@@ -10,7 +10,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { CurrentUser, OrgRoles } from '../../common/auth/auth.decorators';
 import type { AuthenticatedUser } from '../../common/auth/auth.types';
@@ -22,6 +22,7 @@ import {
   CreateCompetitorDto,
   RemixCompetitorAdDto,
   ToggleSavedAdDto,
+  UpdateCompetitorAdDto,
 } from './dto/competitor.dto';
 import { CompetitorService } from './competitor.service';
 
@@ -65,6 +66,9 @@ export class CompetitorController {
     });
   }
 
+  @ApiOperation({
+    summary: 'Save a competitor ad with optional full script, pitch angle, tone, visual style, pacing, and CTA metadata',
+  })
   @OrgRoles('editor')
   @RateLimit({ limit: 30, windowSec: 60, keyPrefix: 'competitors:ads:create' })
   @Post('ads')
@@ -74,6 +78,21 @@ export class CompetitorController {
     @Body() dto: CreateCompetitorAdDto,
   ) {
     return this.competitorService.createCompetitorAd(orgId, user.id, dto);
+  }
+
+  @ApiOperation({
+    summary: 'Update a saved competitor ad pitch, script, tone, visual style, pacing, or reference URLs',
+  })
+  @OrgRoles('editor')
+  @RateLimit({ limit: 30, windowSec: 60, keyPrefix: 'competitors:ads:update' })
+  @Patch('ads/:adId')
+  updateAd(
+    @Param('orgId') orgId: string,
+    @Param('adId') adId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdateCompetitorAdDto,
+  ) {
+    return this.competitorService.updateCompetitorAd(orgId, adId, user.id, dto);
   }
 
   @OrgRoles('editor')
@@ -87,6 +106,10 @@ export class CompetitorController {
     return this.competitorService.toggleSavedAd(orgId, adId, user.id, dto.isSaved);
   }
 
+  @ApiOperation({
+    summary:
+      'Generate ads matching a competitor ad pitch & style (strategy: same_style or counter) while preserving your own product media by default',
+  })
   @OrgRoles('editor')
   @RateLimit({ limit: 20, windowSec: 60, keyPrefix: 'competitors:remix' })
   @Post('ads/:adId/remix')

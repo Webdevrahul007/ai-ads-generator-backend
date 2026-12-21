@@ -211,8 +211,32 @@ export class CompetitorAdEntity extends SoftDeletableAuditEntity {
   @Column({ name: 'days_active', type: 'int', default: 1 })
   daysActive: number;
 
-  @Column({ type: 'text' })
+  @Column({ name: 'hook', type: 'text' })
   hook: string;
+
+  @Column({ name: 'full_script', type: 'text', nullable: true })
+  fullScript: string | null;
+
+  @Column({ name: 'cta_label', type: 'varchar', length: 64, nullable: true })
+  ctaLabel: string | null;
+
+  @Column({ name: 'pitch_angle', type: 'varchar', length: 120, nullable: true })
+  pitchAngle: string | null;
+
+  @Column({ type: 'varchar', length: 80, nullable: true })
+  tone: string | null;
+
+  @Column({ name: 'visual_style', type: 'varchar', length: 255, nullable: true })
+  visualStyle: string | null;
+
+  @Column({ type: 'varchar', length: 80, nullable: true })
+  pacing: string | null;
+
+  @Column({ name: 'ad_url', type: 'varchar', length: 1024, nullable: true })
+  adUrl: string | null;
+
+  @Column({ name: 'video_url', type: 'varchar', length: 1024, nullable: true })
+  videoUrl: string | null;
 
   @Column({ name: 'thumbnail_url', type: 'varchar', length: 1024, nullable: true })
   thumbnailUrl: string | null;

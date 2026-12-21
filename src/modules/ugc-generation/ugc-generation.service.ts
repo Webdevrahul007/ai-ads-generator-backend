@@ -4,7 +4,10 @@ import { Repository } from 'typeorm';
 import { validateExternalUrl } from '../../common/security/ssrf.util';
 import { UgcJobEntity } from '../../database/entities/media-generation.entities';
 import { GenerationQuotaService } from '../media-generation/generation-quota.service';
-import { calculateGenerationCreditCost } from '../media-generation/studio-helpers.util';
+import {
+  calculateGenerationCreditCost,
+  resolveSafeHttpsUrlOrNull,
+} from '../media-generation/studio-helpers.util';
 import { QueueManagerService } from '../queues/queue-manager.service';
 import { QUEUE_NAMES, type UgcJobPayload } from '../queues/queue.constants';
 import { RealtimeBusService } from '../realtime/realtime-bus.service';
@@ -26,6 +29,11 @@ export class UgcGenerationService {
     dto: GenerateUgcDto,
     correlationId?: string,
   ) {
+    const product = dto.productId
+      ? ((await this.quotaService.resolveWorkspaceProduct?.(organizationId, dto.productId)) ??
+        null)
+      : null;
+
     const aspectRatio = dto.aspectRatio ?? '9:16';
     const durationLabel = dto.durationLabel ?? '15s';
     const voiceStyle = dto.voiceStyle ?? 'Natural US';
@@ -40,9 +48,13 @@ export class UgcGenerationService {
     const safeAudioUrl = dto.audioUrl?.trim()
       ? (await validateExternalUrl(dto.audioUrl.trim(), { httpsOnly: true })).toString()
       : null;
-    const safeProductUrl = dto.productUrl?.trim()
+    const explicitProductUrl = dto.productUrl?.trim()
       ? (await validateExternalUrl(dto.productUrl.trim(), { httpsOnly: true })).toString()
       : null;
+    const safeProductUrl =
+      explicitProductUrl ?? (await resolveSafeHttpsUrlOrNull(product?.productUrl));
+    const resolvedHookQuote =
+      dto.hookQuote?.trim() || (product?.name?.trim() ? `Meet ${product.name.trim()}`.slice(0, 240) : null);
 
     const creditsRequired = calculateGenerationCreditCost('ugc', { variantCount: 1 });
 
@@ -65,6 +77,7 @@ export class UgcGenerationService {
         durationLabel,
         voiceStyle,
         captionStyle,
+        productUrl: safeProductUrl,
       },
       creditsRequired,
     });
@@ -92,7 +105,7 @@ export class UgcGenerationService {
         durationLabel,
         voiceStyle,
         captionStyle,
-        hookQuote: dto.hookQuote?.trim() ?? null,
+        hookQuote: resolvedHookQuote,
         status: 'queued',
         createdBy: userId,
         updatedBy: userId,

@@ -28,6 +28,40 @@ interface HeyGenStatusResponse {
   };
 }
 
+interface HeyGenVideoTranslateResponse {
+  error?: { message?: string } | null;
+  data?: {
+    video_translate_id?: string;
+  };
+}
+
+interface HeyGenVideoTranslateStatusResponse {
+  error?: { message?: string } | null;
+  data?: {
+    video_translate_id?: string;
+    title?: string;
+    status?: 'pending' | 'running' | 'success' | 'failed';
+    url?: string;
+    message?: string;
+  };
+}
+
+export interface HeyGenLipSyncTranslateInput {
+  videoUrl: string;
+  outputLanguage: string;
+  title?: string;
+  speakerNum?: number;
+  webhookUrl?: string;
+}
+
+export interface HeyGenLipSyncTranslateOutput {
+  externalJobId: string;
+  status: 'queued' | 'processing' | 'completed' | 'failed';
+  dubbedVideoUrl?: string;
+  errorMessage?: string;
+  rawMetadata?: Record<string, unknown>;
+}
+
 const DEFAULT_BASE_URL = 'https://api.heygen.com/v2';
 
 @Injectable()
@@ -136,6 +170,95 @@ export class HeyGenAdapter implements BaseProviderAdapter {
       externalJobId,
       videoUrl: remote?.video_url,
       thumbnailUrl: remote?.thumbnail_url,
+      rawMetadata: { ...res },
+    };
+  }
+
+  async translateVideoWithLipSync(
+    ctx: ProviderExecutionContext,
+    input: HeyGenLipSyncTranslateInput,
+  ): Promise<HeyGenLipSyncTranslateOutput> {
+    const apiKey = assertApiKey(ctx);
+    const baseUrl = normalizeBaseUrl(ctx.provider.baseUrl, DEFAULT_BASE_URL);
+
+    const body: Record<string, unknown> = {
+      video_url: input.videoUrl,
+      output_language: input.outputLanguage,
+      translate_audio_only: false,
+      enable_dynamic_duration: true,
+    };
+    if (input.title?.trim()) {
+      body.title = input.title.trim().slice(0, 160);
+    }
+    if (typeof input.speakerNum === 'number' && input.speakerNum > 0) {
+      body.speaker_num = Math.min(10, Math.round(input.speakerNum));
+    }
+    if (input.webhookUrl?.trim()) {
+      body.callback_url = input.webhookUrl.trim();
+    }
+
+    const res = await providerFetchJson<HeyGenVideoTranslateResponse>(
+      ctx,
+      `${baseUrl}/video_translate`,
+      {
+        method: 'POST',
+        headers: { 'X-Api-Key': apiKey },
+        body,
+      },
+    );
+
+    const translateId = res.data?.video_translate_id;
+    if (!translateId) {
+      throw new ProviderExecutionError(
+        this.slug,
+        'HEYGEN_TRANSLATE_INVALID_SUBMIT',
+        res.error?.message || 'HeyGen did not return a video_translate_id.',
+        { retryable: true, shouldTripCircuit: true },
+      );
+    }
+
+    return {
+      externalJobId: translateId,
+      status: 'processing',
+      rawMetadata: { ...res },
+    };
+  }
+
+  async pollVideoTranslateStatus(
+    ctx: ProviderExecutionContext,
+    videoTranslateId: string,
+  ): Promise<HeyGenLipSyncTranslateOutput> {
+    const apiKey = assertApiKey(ctx);
+    const baseUrl = normalizeBaseUrl(ctx.provider.baseUrl, DEFAULT_BASE_URL);
+
+    const res = await providerFetchJson<HeyGenVideoTranslateStatusResponse>(
+      ctx,
+      `${baseUrl}/video_translate/${encodeURIComponent(videoTranslateId)}`,
+      {
+        method: 'GET',
+        headers: { 'X-Api-Key': apiKey },
+      },
+    );
+
+    const remote = res.data;
+    const rawStatus = remote?.status;
+    const status: HeyGenLipSyncTranslateOutput['status'] =
+      rawStatus === 'success'
+        ? 'completed'
+        : rawStatus === 'failed'
+          ? 'failed'
+          : rawStatus === 'pending'
+            ? 'queued'
+            : 'processing';
+
+    return {
+      externalJobId: videoTranslateId,
+      status,
+      dubbedVideoUrl: remote?.url || undefined,
+      errorMessage:
+        status === 'failed'
+          ? remote?.message || res.error?.message || 'HeyGen lip-sync translation failed.'
+          : undefined,
       rawMetadata: { ...res },
     };
   }

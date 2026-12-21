@@ -1,6 +1,15 @@
 import { randomBytes } from 'node:crypto';
-import { validateExternalUrlSyntax } from '../../common/security/ssrf.util';
+import { validateExternalUrl, validateExternalUrlSyntax } from '../../common/security/ssrf.util';
 import type { ImageGenMode, JobType } from '../../database/entities/media-generation.entities';
+
+export interface ProductPromptContext {
+  name?: string | null;
+  brand?: string | null;
+  description?: string | null;
+  priceDisplay?: string | null;
+  imageUrl?: string | null;
+  productUrl?: string | null;
+}
 
 export interface SvgCanvasLayer {
   id: string;
@@ -90,14 +99,201 @@ export function calculateGenerationCreditCost(
   }
 }
 
+export function isLikelyVideoMediaUrl(url: string): boolean {
+  try {
+    const pathname = new URL(url).pathname.toLowerCase();
+    return /\.(mp4|mov|webm|m4v|avi|mkv)$/.test(pathname);
+  } catch {
+    return /\.(mp4|mov|webm|m4v|avi|mkv)(\?|#|$)/i.test(url);
+  }
+}
+
+export function isLikelyImageMediaUrl(url?: string | null): boolean {
+  const trimmed = url?.trim();
+  if (!trimmed) return false;
+  return !isLikelyVideoMediaUrl(trimmed);
+}
+
+export async function resolveSafeHttpsUrlOrNull(raw?: string | null): Promise<string | null> {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    return (await validateExternalUrl(trimmed, { httpsOnly: true })).toString();
+  } catch {
+    return null;
+  }
+}
+
+export function buildProductBrief(
+  product: ProductPromptContext,
+  customBrief?: string | null,
+  maxLength = 2000,
+): string {
+  const trimmedCustom = customBrief?.trim();
+  if (trimmedCustom) {
+    return appendProductContextToPrompt(trimmedCustom, product, maxLength);
+  }
+
+  const parts: string[] = [];
+  const name = product.name?.trim();
+  const brand = product.brand?.trim();
+  if (name && brand && !name.toLowerCase().includes(brand.toLowerCase())) {
+    parts.push(`Promote ${name} by ${brand}`);
+  } else if (name) {
+    parts.push(`Promote ${name}`);
+  } else if (brand) {
+    parts.push(`Promote ${brand}`);
+  } else {
+    parts.push('Promote this product');
+  }
+
+  const price = product.priceDisplay?.trim();
+  if (price && price !== '$0.00') {
+    parts.push(`(${price})`);
+  }
+
+  const desc = product.description?.replace(/\s+/g, ' ').trim();
+  if (desc) {
+    parts.push(`— ${desc.slice(0, 280)}`);
+  }
+
+  return parts.join(' ').slice(0, maxLength);
+}
+
+export function appendProductContextToPrompt(
+  baseText: string,
+  product: ProductPromptContext | null | undefined,
+  maxLength = 2000,
+): string {
+  const trimmed = baseText.trim();
+  if (!product) return trimmed.slice(0, maxLength);
+
+  const lower = trimmed.toLowerCase();
+  const additions: string[] = [];
+
+  const name = product.name?.trim();
+  const brand = product.brand?.trim();
+  if (name && !lower.includes(name.toLowerCase())) {
+    const label =
+      brand && !name.toLowerCase().includes(brand.toLowerCase()) ? `${name} by ${brand}` : name;
+    additions.push(`Product: ${label}`);
+  } else if (brand && !lower.includes(brand.toLowerCase())) {
+    additions.push(`Brand: ${brand}`);
+  }
+
+  const price = product.priceDisplay?.trim();
+  if (price && price !== '$0.00' && !lower.includes(price.toLowerCase())) {
+    additions.push(`Price: ${price}`);
+  }
+
+  const desc = product.description?.replace(/\s+/g, ' ').trim();
+  if (desc && !lower.includes(desc.slice(0, 40).toLowerCase())) {
+    additions.push(`Details: ${desc.slice(0, 180)}`);
+  }
+
+  if (!additions.length) {
+    return trimmed.slice(0, maxLength);
+  }
+
+  const suffix = ` | ${additions.join('. ')}`;
+  if (trimmed.length >= maxLength) return trimmed.slice(0, maxLength);
+  return `${trimmed}${suffix}`.slice(0, maxLength);
+}
+
+export interface VariantStyleBlueprint {
+  strategy: 'same_style' | 'counter';
+  pitchAngle?: string | null;
+  tone?: string | null;
+  visualStyle?: string | null;
+  pacing?: string | null;
+  ctaLabel?: string | null;
+  hookPattern?: string | null;
+  scriptCadence?: string | null;
+}
+
 export function buildFourVariantSpecs(input: {
   productName?: string;
+  productDescription?: string | null;
   brandName?: string;
   basePromptOrScript: string;
   voiceTone?: string;
+  styleBlueprint?: VariantStyleBlueprint | null;
 }): VariantBlueprint[] {
   const subject = input.productName?.trim() || input.brandName?.trim() || 'this product';
-  const core = input.basePromptOrScript.trim();
+  const core = appendProductContextToPrompt(input.basePromptOrScript, {
+    name: input.productName,
+    description: input.productDescription,
+  });
+  const bp = input.styleBlueprint;
+
+  if (bp?.strategy === 'same_style') {
+    const tone = bp.tone?.trim() || input.voiceTone?.trim() || 'authentic creator-led';
+    const visualStyle =
+      bp.visualStyle?.trim() || 'native social framing, crisp daylight, bold readable captions';
+    const pacing = bp.pacing?.trim() || 'snappy opening beat with clear mid-ad proof';
+    const pitchAngle = bp.pitchAngle?.trim() || 'problem-to-payoff pitch';
+    const cta = bp.ctaLabel?.trim() || 'Shop Now';
+    const hookLead = bp.hookPattern?.trim();
+    const styleDirective = [
+      `Match pitch style: ${pitchAngle}`,
+      `Tone: ${tone}`,
+      `Visual style: ${visualStyle}`,
+      `Pacing: ${pacing}`,
+      ...(hookLead ? [`Hook cadence reference: ${hookLead}`] : []),
+    ].join('. ');
+    const spokenLead = `If you want ${subject} without the usual hassle, listen up.`;
+
+    return [
+      {
+        variantIndex: 0,
+        angleKey: 'direct_hook',
+        title: 'Variant A — Hook Mirror',
+        hookQuote: `Here's the exact reason people can't stop talking about ${subject}.`,
+        scriptText: `${spokenLead} ${core} ${cta} today to try ${subject} for yourself.`,
+        prompt: `${core}. ${styleDirective}. Mirror the opening composition, framing, and immediate visual hook while featuring ${subject}.`,
+        ctaLabel: cta,
+      },
+      {
+        variantIndex: 1,
+        angleKey: 'social_proof',
+        title: 'Variant B — Pitch & Tone Match',
+        hookQuote: `If you've been eyeing ${subject}, watch this quick breakdown.`,
+        scriptText: `Real talk on ${subject}—${core} It fits right into your routine without the hassle. ${cta} while it's in stock.`,
+        prompt: `${core}. ${styleDirective}. Keep the same ${tone} energy and relatable social-proof presentation showcasing ${subject} in action.`,
+        ctaLabel: cta,
+      },
+      {
+        variantIndex: 2,
+        angleKey: 'product_focus',
+        title: 'Variant C — Visual Pacing Match',
+        hookQuote: `Watch how fast ${subject} makes the difference.`,
+        scriptText: `Let me break down ${subject} step by step. ${core} Simple, fast, and built to perform. Tap ${cta} to learn more.`,
+        prompt: `${core}. ${styleDirective}. Recreate the same visual rhythm and shot hierarchy highlighting ${subject}'s standout details.`,
+        ctaLabel: cta,
+      },
+      {
+        variantIndex: 3,
+        angleKey: 'urgency_cta',
+        title: 'Variant D — Offer & CTA Mirror',
+        hookQuote: `Ready to upgrade with ${subject}? Don't miss this.`,
+        scriptText: `Quick reminder before you scroll past—${subject} is the upgrade you've been looking for. ${core} ${cta} right now.`,
+        prompt: `${core}. ${styleDirective}. Clean high-converting closing frame with negative space for bold "${cta}" overlay featuring ${subject}.`,
+        ctaLabel: cta,
+      },
+    ];
+  }
+
+  const counterStyleHint = bp
+    ? [
+        bp.tone?.trim() ? `Tone: ${bp.tone.trim()}` : '',
+        bp.visualStyle?.trim() ? `Visual style: ${bp.visualStyle.trim()}` : '',
+        bp.pacing?.trim() ? `Pacing: ${bp.pacing.trim()}` : '',
+      ]
+        .filter(Boolean)
+        .join('. ')
+    : '';
+  const suffix = counterStyleHint ? ` ${counterStyleHint}.` : '';
+  const defaultCta = bp?.ctaLabel?.trim();
 
   return [
     {
@@ -106,8 +302,8 @@ export function buildFourVariantSpecs(input: {
       title: 'Variant A — Problem-Solution Hook',
       hookQuote: `Stop scrolling if you haven't tried ${subject} yet.`,
       scriptText: `Stop scrolling—if you still struggle without ${subject}, watch this. ${core} Grab yours today before stock runs out.`,
-      prompt: `${core}. Bold direct-response opening frame, crisp studio contrast, scroll-stopping focal subject.`,
-      ctaLabel: 'Shop Now',
+      prompt: `${core}.${suffix} Bold direct-response opening frame, crisp studio contrast, scroll-stopping focal subject.`,
+      ctaLabel: defaultCta || 'Shop Now',
     },
     {
       variantIndex: 1,
@@ -115,8 +311,8 @@ export function buildFourVariantSpecs(input: {
       title: 'Variant B — Social Proof & Reviews',
       hookQuote: `Why thousands switched to ${subject} this month.`,
       scriptText: `Everyone kept asking why we switched to ${subject}. Here is the honest breakdown: ${core}. See why customers rate it 5 stars.`,
-      prompt: `${core}. Authentic creator testimonial aesthetic, warm natural daylight, relatable lifestyle setting.`,
-      ctaLabel: 'See Reviews',
+      prompt: `${core}.${suffix} Authentic creator testimonial aesthetic, warm natural daylight, relatable lifestyle setting.`,
+      ctaLabel: defaultCta || 'See Reviews',
     },
     {
       variantIndex: 2,
@@ -124,8 +320,8 @@ export function buildFourVariantSpecs(input: {
       title: 'Variant C — Feature & Detail Demo',
       hookQuote: `3 reasons ${subject} outperforms everything else.`,
       scriptText: `Let me show you the three details that make ${subject} stand out: ${core}. Tap below to explore full specs.`,
-      prompt: `${core}. Macro close-up showcase highlighting texture, craftsmanship, and clean editorial lighting.`,
-      ctaLabel: 'Learn More',
+      prompt: `${core}.${suffix} Macro close-up showcase highlighting texture, craftsmanship, and clean editorial lighting.`,
+      ctaLabel: defaultCta || 'Learn More',
     },
     {
       variantIndex: 3,
@@ -133,8 +329,8 @@ export function buildFourVariantSpecs(input: {
       title: 'Variant D — Offer & Urgency CTA',
       hookQuote: `Limited drop: upgrade with ${subject} today.`,
       scriptText: `Quick heads up—our best offer on ${subject} is live right now. ${core}. Click the link before this batch sells out.`,
-      prompt: `${core}. High-energy commercial lighting with clean negative space for bold offer badge and CTA overlay.`,
-      ctaLabel: 'Claim Offer',
+      prompt: `${core}.${suffix} High-energy commercial lighting with clean negative space for bold offer badge and CTA overlay.`,
+      ctaLabel: defaultCta || 'Claim Offer',
     },
   ];
 }

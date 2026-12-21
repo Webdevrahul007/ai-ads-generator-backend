@@ -4,7 +4,12 @@ import { Repository } from 'typeorm';
 import { validateExternalUrl } from '../../common/security/ssrf.util';
 import { GeneratedVideoEntity } from '../../database/entities/media-generation.entities';
 import { GenerationQuotaService } from '../media-generation/generation-quota.service';
-import { calculateGenerationCreditCost } from '../media-generation/studio-helpers.util';
+import {
+  appendProductContextToPrompt,
+  calculateGenerationCreditCost,
+  isLikelyImageMediaUrl,
+  resolveSafeHttpsUrlOrNull,
+} from '../media-generation/studio-helpers.util';
 import { QueueManagerService } from '../queues/queue-manager.service';
 import { QUEUE_NAMES, type VideoJobPayload } from '../queues/queue.constants';
 import { RealtimeBusService } from '../realtime/realtime-bus.service';
@@ -26,6 +31,11 @@ export class VideoGenerationService {
     dto: GenerateVideoDto,
     correlationId?: string,
   ) {
+    const product = dto.productId
+      ? ((await this.quotaService.resolveWorkspaceProduct?.(organizationId, dto.productId)) ??
+        null)
+      : null;
+
     const durationSec = dto.durationSec ?? 15;
     const resolution = dto.resolution ?? '1080p';
     const aspectRatio = dto.aspectRatio ?? '9:16';
@@ -36,9 +46,15 @@ export class VideoGenerationService {
       resolution,
     });
 
-    const safeImageUrl = dto.imageUrl?.trim()
+    const explicitImageUrl = dto.imageUrl?.trim()
       ? (await validateExternalUrl(dto.imageUrl.trim(), { httpsOnly: true })).toString()
       : null;
+    const productImageUrl =
+      !explicitImageUrl && isLikelyImageMediaUrl(product?.imageUrl)
+        ? await resolveSafeHttpsUrlOrNull(product?.imageUrl)
+        : null;
+    const safeImageUrl = explicitImageUrl ?? productImageUrl;
+    const finalPrompt = appendProductContextToPrompt(dto.prompt, product, 2000);
 
     const reserved = await this.quotaService.reserveAndCreateJob({
       organizationId,
@@ -51,7 +67,7 @@ export class VideoGenerationService {
       featureFlagKey: 'studio.video_generation',
       preferredProviderSlug: dto.preferredProviderSlug ?? 'fal_ai',
       idempotencyKey: dto.idempotencyKey,
-      promptOrScript: dto.prompt.trim(),
+      promptOrScript: finalPrompt,
       inputPayloadJson: {
         durationSec,
         resolution,
@@ -74,7 +90,7 @@ export class VideoGenerationService {
         brandKitId: dto.brandKitId ?? null,
         providerSlug: reserved.resolvedProviderSlug,
         modelName: 'fal-ai/kling-video/v2/master/text-to-video',
-        prompt: dto.prompt.trim(),
+        prompt: finalPrompt,
         durationSec,
         resolution,
         aspectRatio,
@@ -93,7 +109,7 @@ export class VideoGenerationService {
         idempotencyKey: reserved.job.idempotencyKey,
         correlationId,
         preferredProviderSlug: reserved.resolvedProviderSlug,
-        prompt: dto.prompt.trim(),
+        prompt: finalPrompt,
         durationSec,
         resolution,
         aspectRatio,

@@ -1,4 +1,8 @@
+import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -13,12 +17,53 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
 import type {
   AssetType,
   LibraryItemStatus,
   LibraryItemType,
 } from '../../../database/entities/media-generation.entities';
+
+export class VariantStyleBlueprintDto {
+  @IsIn(['same_style', 'counter'])
+  strategy!: 'same_style' | 'counter';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  pitchAngle?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  tone?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  visualStyle?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  pacing?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  ctaLabel?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(240)
+  hookPattern?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(240)
+  scriptCadence?: string;
+}
 
 export class OrchestrateFourVariantsDto {
   @IsString()
@@ -71,8 +116,64 @@ export class OrchestrateFourVariantsDto {
   preferredProviderSlug?: string;
 
   @IsOptional()
+  @ValidateNested()
+  @Type(() => VariantStyleBlueprintDto)
+  styleBlueprint?: VariantStyleBlueprintDto;
+
+  @IsOptional()
   @IsString()
   @MaxLength(120)
+  idempotencyKey?: string;
+}
+
+export class GenerateAdsFromProductUrlDto {
+  @IsUrl({ protocols: ['https'], require_protocol: true })
+  @MaxLength(1024)
+  url!: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(4)
+  @ArrayUnique()
+  @IsIn(['image', 'video', 'ugc', 'render'], { each: true })
+  modes?: Array<'image' | 'video' | 'ugc' | 'render'>;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1600)
+  briefPrompt?: string;
+
+  @IsOptional()
+  @IsIn(['9:16', '16:9', '1:1', '4:5'])
+  aspectRatio?: '9:16' | '16:9' | '1:1' | '4:5';
+
+  @IsOptional()
+  @IsUUID()
+  projectId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  brandKitId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  actorId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  actorName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  templateId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
   idempotencyKey?: string;
 }
 

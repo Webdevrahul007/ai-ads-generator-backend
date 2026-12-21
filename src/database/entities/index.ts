@@ -3,6 +3,7 @@ export * from './identity.entities';
 export * from './brand-commerce.entities';
 export * from './media-generation.entities';
 export * from './social-ads.entities';
+export * from './localization.entities';
 export * from './platform-admin.entities';
 export * from './billing.entities';
 
@@ -32,7 +33,12 @@ import {
   SeoBlogPostEntity,
   UgcJobEntity,
 } from './media-generation.entities';
-import { AdCampaignEntity, SocialAccountEntity } from './social-ads.entities';
+import {
+  AdCampaignEntity,
+  AdCampaignMetricEntity,
+  SocialAccountEntity,
+} from './social-ads.entities';
+import { LocalizationJobEntity } from './localization.entities';
 import {
   AdminSettingEntity,
   FeatureFlagEntity,
@@ -69,8 +75,10 @@ export const ALL_DATABASE_ENTITIES = [
   LibraryItemEntity,
   PublicShareEntity,
   SeoBlogPostEntity,
+  LocalizationJobEntity,
   SocialAccountEntity,
   AdCampaignEntity,
+  AdCampaignMetricEntity,
   ProviderEntity,
   ProviderSettingEntity,
   QueueJobRecordEntity,

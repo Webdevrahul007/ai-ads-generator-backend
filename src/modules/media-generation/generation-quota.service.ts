@@ -125,6 +125,73 @@ export class GenerationQuotaService {
     }
   }
 
+  async resolveWorkspaceProduct(
+    organizationId: string,
+    productId?: string | null,
+  ): Promise<ProductEntity | null> {
+    if (!productId) return null;
+    if (typeof this.dataSource?.getRepository !== 'function') return null;
+
+    const product = await this.dataSource.getRepository(ProductEntity).findOne({
+      where: { id: productId, organizationId },
+    });
+    if (!product) {
+      throw new NotFoundException('Product not found in this workspace.');
+    }
+    return product;
+  }
+
+  async assertCapabilitiesAvailable(
+    checks: Array<{ capability: ProviderCapability; featureFlagKey: string }>,
+  ): Promise<void> {
+    for (const check of checks) {
+      const flag = await this.flagRepo
+        .findOne({ where: { flagKey: check.featureFlagKey } })
+        .catch(() => null);
+      if (flag && !flag.isEnabled) {
+        throw new ForbiddenException(
+          `Feature "${check.featureFlagKey}" is currently disabled by administrator.`,
+        );
+      }
+      const enabledProviders = await this.providerRegistry.getEnabledProviders(check.capability);
+      if (!enabledProviders.length) {
+        throw new ServiceUnavailableException(
+          `No enabled AI provider available for capability "${check.capability}".`,
+        );
+      }
+    }
+  }
+
+  async assertCanAffordCredits(organizationId: string, creditsRequired: number): Promise<void> {
+    const required = Math.max(0, Math.round(creditsRequired));
+    if (required === 0 || typeof this.dataSource?.getRepository !== 'function') return;
+
+    const org = await this.dataSource.getRepository(OrganizationEntity).findOne({
+      where: { id: organizationId },
+    });
+    if (!org) {
+      throw new NotFoundException('Workspace not found.');
+    }
+    if (org.creditBalance >= required) return;
+
+    if (!org.paygEnabled) {
+      throw new HttpException(
+        `Insufficient workspace credits (requires ${required}, available ${org.creditBalance}).`,
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
+
+    const paygFlag = await this.flagRepo
+      .findOne({ where: { flagKey: 'billing.pay_as_you_go' } })
+      .catch(() => null);
+    if (paygFlag && !paygFlag.isEnabled) {
+      throw new HttpException(
+        'Pay-As-You-Go overage billing is currently disabled by administrator.',
+        HttpStatus.PAYMENT_REQUIRED,
+      );
+    }
+  }
+
   async reserveAndCreateJob(
     input: ReserveGenerationJobInput,
   ): Promise<ReserveGenerationJobResult> {

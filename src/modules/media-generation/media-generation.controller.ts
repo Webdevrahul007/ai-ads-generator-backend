@@ -11,7 +11,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiHeader, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { CurrentUser, OrgRoles, Public } from '../../common/auth/auth.decorators';
 import type { AuthenticatedUser } from '../../common/auth/auth.types';
@@ -20,6 +20,7 @@ import { OrgAccessGuard } from '../auth/guards/org-access.guard';
 import {
   CreateLibraryItemDto,
   CreatePublicShareDto,
+  GenerateAdsFromProductUrlDto,
   OrchestrateFourVariantsDto,
   PresignAssetUploadDto,
   SubmitShotstackRenderDto,
@@ -39,6 +40,23 @@ export class MediaGenerationController {
   ) {}
 
   // --- 4-Variant Agent Orchestration & Unified Jobs ---
+
+  @ApiTags('Studios & Media Library')
+  @ApiOperation({
+    summary: 'Import a product from URL and generate Image, Video, UGC, and/or Render ad variants in one step',
+  })
+  @OrgRoles('editor')
+  @RateLimit({ limit: 10, windowSec: 60, keyPrefix: 'studio:from-product-url' })
+  @Post('generation-jobs/from-product-url')
+  generateAdsFromProductUrl(
+    @Param('orgId') orgId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: GenerateAdsFromProductUrlDto,
+    @Req() req: Request,
+  ) {
+    const reqId = typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'] : undefined;
+    return this.mediaService.generateAdsFromProductUrl(orgId, user.id, dto, reqId);
+  }
 
   @ApiTags('Studios & Media Library')
   @OrgRoles('editor')
