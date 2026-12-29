@@ -1,4 +1,4 @@
-# AdCrex Backend (NestJS)
+# Ai Ads Generator Backend (NestJS)
 
 Scalable AI Ad Creation Studio backend built with **NestJS 11**, **TypeORM (MySQL 8.0)**, **Redis (`ioredis`)**, **BullMQ**, **S3 / Cloudflare R2**, **Stripe**, **Socket.IO / SSE**, and **OpenAPI + Scalar** interactive API documentation.
 
